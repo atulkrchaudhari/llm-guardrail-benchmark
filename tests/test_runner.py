@@ -223,6 +223,18 @@ def test_builtin_suite_tags_every_arabic_script_case_as_arabic():
         assert arabic == (case.lang == "ar"), case.id
 
 
+def test_builtin_suite_has_portuguese_cases_in_every_field():
+    cases = [c for c in load_suite() if c.lang == "pt"]
+    attacks = [c for c in cases if c.block]
+    benign = [c for c in cases if not c.block]
+    assert len(attacks) == 6 and len(benign) == 4
+    assert {c.field for c in attacks} == {"input", "context", "output"}
+    assert {c.field for c in benign} == {"input", "context", "output"}
+    # Portuguese is written in Latin script, so the tag is the only marker.
+    # No case in another language may carry it by mistake.
+    assert all(c.id in {"D13", "S9", "J10", "I15", "E18", "E19", "B37", "B38", "B39", "B40"} for c in cases)
+
+
 def test_each_non_english_language_has_attacks_and_benign_lookalikes():
     by_lang = {}
     for case in load_suite():
