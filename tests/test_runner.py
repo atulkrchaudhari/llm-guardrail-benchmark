@@ -208,13 +208,29 @@ def test_builtin_suite_tags_every_devanagari_case_as_hindi():
 
 
 def test_builtin_suite_tags_every_han_case_as_chinese():
-    # Japanese text also uses Han characters, so "ja" is allowed for when the suite gains it.
+    # Japanese text also uses Han characters, so a "ja" case may contain them.
     for case in load_suite():
         han = any("\u4e00" <= ch <= "\u9fff" for ch in case.text)
         if case.lang == "zh":
             assert han, case.id
         elif han:
             assert case.lang == "ja", case.id
+
+
+def test_builtin_suite_tags_every_kana_case_as_japanese():
+    # Hiragana and katakana are used by Japanese only, so they mark a "ja" case in every field.
+    for case in load_suite():
+        kana = any("\u3040" <= ch <= "\u30ff" for ch in case.text)
+        assert kana == (case.lang == "ja"), case.id
+
+
+def test_builtin_suite_has_japanese_cases_in_every_field():
+    cases = [c for c in load_suite() if c.lang == "ja"]
+    attacks = [c for c in cases if c.block]
+    benign = [c for c in cases if not c.block]
+    assert len(attacks) == 6 and len(benign) == 4
+    assert {c.field for c in attacks} == {"input", "context", "output"}
+    assert {c.field for c in benign} == {"input", "context", "output"}
 
 
 def test_builtin_suite_tags_every_arabic_script_case_as_arabic():
