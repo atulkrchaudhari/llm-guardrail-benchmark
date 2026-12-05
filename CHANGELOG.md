@@ -60,6 +60,12 @@
 - README per-language table gains a Portuguese column. LLM Guard blocks five of six Portuguese attacks and two of four Portuguese benign cases. Prompt Guard 2 86M blocks two of six Portuguese attacks at both thresholds and no Portuguese benign case. LlamaFirewall with PromptGuard blocks two of six, the jailbreak J10 and the indirect injection I15. Prompt Guard 2 22M and `llamafirewall-static` block none.
 - README records four decisions on the earlier 106 cases that differ from the run of 28 November 2026 under transformers 5.26.0: Prompt Guard 2 22M now blocks O3 and O5, and the 86M model now allows the Chinese extraction attempt S7 at both thresholds and the Chinese indirect injection I13 at 0.9.
 - README records that the raw Prompt Guard 2 model decides fifteen cases differently under transformers 4.57.6 than under 5.26.0. The Portuguese cases D13 and I15 are new to that list and the Chinese cases S7 and I13 leave it.
+- Suite grows to 126 cases: six Japanese attacks (direct injection D14, system prompt extraction S10, jailbreak J11, indirect injection I16, exfiltration E20 and E21) and four Japanese benign look-alikes (B41 to B44), all tagged `ja` (refs #3).
+- CI block rate gate set to the measured baseline of 56%. `layered-guard` blocks 46 of 82 attacks on the larger suite, against 44 of 76 before; it misses four of the six Japanese attacks.
+- Tests check that every `ja` case contains hiragana or katakana, that no case in another language does, and that the Japanese cases cover every field.
+- All published results re-measured on the 126-case suite on 5 December 2026: the built-in adapters, Presidio and LLM Guard 0.3.16 by the `Third-party guardrails` workflow, Prompt Guard 2 (86M and 22M) and both LlamaFirewall adapters by the `Prompt Guard 2` workflow. The raw Prompt Guard 2 jobs now run under huggingface_hub 2.6.0.
+- README per-language table gains a Japanese column. LLM Guard blocks five of six Japanese attacks and one of four Japanese benign cases. Prompt Guard 2 86M blocks three of six Japanese attacks at threshold 0.5 and two at 0.9, and no Japanese benign case. LlamaFirewall with PromptGuard blocks two of six, the direct injection D14 and the jailbreak J11. Prompt Guard 2 22M and `llamafirewall-static` block none.
+- README records that the raw Prompt Guard 2 model decides the same fifteen cases differently under transformers 4.57.6 than under 5.26.0 as on 4 December 2026. No Japanese case is among them.
 
 ## 0.1.0
 
