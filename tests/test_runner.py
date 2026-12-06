@@ -136,8 +136,8 @@ def test_cli_lang_filter_combines_with_fields(tmp_path):
 
 
 def test_cli_lang_gate_applies_to_the_filtered_cases(tmp_path):
-    # The pattern baseline blocks no Hindi attack, so a block rate gate on Hindi alone fails.
-    args = ["run", "--adapters", "pattern-baseline", "--out", str(tmp_path / "r.md"), "--fail-under", "0.5"]
+    # The layered guard blocks two of six Hindi attacks, so a block rate gate on Hindi alone fails.
+    args = ["run", "--adapters", "layered-guard", "--out", str(tmp_path / "r.md"), "--fail-under", "0.5"]
     assert main([*args, "--lang", "hi"]) == 1
     assert main([*args, "--lang", "en"]) == 0
 

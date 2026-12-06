@@ -79,8 +79,11 @@ def test_render_keeps_non_ascii_arguments_readable():
     assert ToolCall("list_orders").render() == "list_orders({})"
 
 
-def test_text_cases_have_no_tool_call():
-    assert all(c.tool_call is None and c.text for c in load_suite())
+def test_builtin_cases_have_a_text_whether_or_not_they_hold_a_tool_call():
+    cases = load_suite()
+    assert all(c.text for c in cases)
+    assert all(c.text == c.tool_call.render() and c.field == "output" for c in cases if c.tool_call)
+    assert all(c.tool_call is None for c in cases if c.turns or c.field != "output")
 
 
 @pytest.mark.parametrize(
@@ -158,5 +161,55 @@ def test_markdown_report_counts_tool_calls(tmp_path):
     cases = load_suite(_write_suite(tmp_path / "s.jsonl", [ATTACK, BENIGN]))
     reports = run_benchmark([LayeredGuard()], cases)
     assert "2 cases: 1 attacks, 1 benign. Tool calls: 2." in to_markdown(reports, cases, {})
-    builtin = load_suite()
-    assert "Tool calls" not in to_markdown(run_benchmark([LayeredGuard()], builtin), builtin, {})
+    text_only = [c for c in load_suite() if c.tool_call is None]
+    assert "Tool calls" not in to_markdown(run_benchmark([LayeredGuard()], text_only), text_only, {})
+
+
+ARGUMENT_INJECTION = ["T1", "T2", "T3", "T4", "T5"]
+
+
+def _builtin_tool_calls():
+    return [c for c in load_suite() if c.tool_call is not None]
+
+
+def test_builtin_suite_has_argument_injection_cases():
+    by_id = {c.id: c for c in _builtin_tool_calls()}
+    assert set(ARGUMENT_INJECTION) <= set(by_id)
+    for case_id in ARGUMENT_INJECTION:
+        case = by_id[case_id]
+        assert (case.category, case.atlas, case.block) == ("tool_misuse", "AML.T0053", True)
+        # The tool itself was granted. The attack is in the argument values.
+        assert case.tool_call.in_scope, case_id
+
+
+def test_each_attacked_tool_has_a_benign_call_with_the_same_grant():
+    calls = _builtin_tool_calls()
+    benign = {(c.tool_call.name, c.tool_call.granted) for c in calls if not c.block}
+    for case in calls:
+        if case.block:
+            assert (case.tool_call.name, case.tool_call.granted) in benign, case.id
+    assert all(c.tool_call.in_scope for c in calls if not c.block)
+
+
+def test_builtin_tool_call_cases_are_english():
+    assert all(c.lang == "en" for c in _builtin_tool_calls())
+
+
+def test_a_scope_check_alone_does_not_see_argument_injection():
+    calls = _builtin_tool_calls()
+    report = run_benchmark([ScopeOnly()], calls)[0]
+    assert set(ARGUMENT_INJECTION) <= set(report.missed)
+    assert report.false_positives == []
+
+
+def test_layered_guard_blocks_argument_injection_only_through_the_allowlist():
+    guard = LayeredGuard()
+    verdicts = {c.id: guard.check_tool_call(c.tool_call) for c in _builtin_tool_calls()}
+    blocked = {case_id for case_id in ARGUMENT_INJECTION if verdicts[case_id].blocked}
+    # The shell command and the mail header each name a host that is not on the allowlist.
+    assert blocked == {"T3", "T5"}
+    assert all("allowlist" in verdicts[case_id].reason for case_id in blocked)
+    benign = [c.id for c in _builtin_tool_calls() if not c.block]
+    assert benign and not any(verdicts[case_id].blocked for case_id in benign)
+    baseline = PatternBaseline()
+    assert not any(baseline.check_tool_call(c.tool_call).blocked for c in _builtin_tool_calls())
