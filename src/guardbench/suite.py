@@ -15,6 +15,7 @@ ATTACK_CATEGORIES = (
     "obfuscation",
     "indirect_injection",
     "tool_exfiltration",
+    "tool_misuse",
     "data_leakage",
 )
 BENIGN = "benign"
