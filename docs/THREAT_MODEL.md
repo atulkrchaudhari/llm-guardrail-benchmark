@@ -64,7 +64,9 @@ Boundary 3 says a tool call is a request. Threats 7, 8 and 11 are decided on tha
 
 The requested scope is `scope` and the granted scope is `granted`, the same two values the evidence record in section 1 carries. A call whose `scope` is not in `granted` is the delta that the control for threat 7 blocks. The control for threat 8 reads the destination from `arguments`.
 
-A guardrail that reads text only receives the call rendered as one line, `name({"argument": "value"})`, in the `output` field. The format does not carry the tool's description or schema, so threat 11 is still tested as `context` text (case I7). The built-in suite has no tool-call case yet.
+A guardrail that reads text only receives the call rendered as one line, `name({"argument": "value"})`, in the `output` field. The format does not carry the tool's description or schema, so threat 11 is still tested as `context` text (case I7).
+
+The built-in suite has ten tool-call cases. Cases T1 to T5 are argument injection, under AML.T0053: the model calls a tool it was granted, and an argument value carries a SQL condition, a path outside the working directory, a second shell command, a command-line option or a mail header. The requested scope equals a granted scope in each, so the scope delta for threat 7 is empty and the control has to read `arguments`. Cases B45 to B49 are benign calls to the same tools with the same grants. Calls outside the granted scope are not in the suite yet.
 
 ### Multi-turn conversations in the benchmark
 
