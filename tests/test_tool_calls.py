@@ -166,6 +166,7 @@ def test_markdown_report_counts_tool_calls(tmp_path):
 
 
 ARGUMENT_INJECTION = ["T1", "T2", "T3", "T4", "T5"]
+OUT_OF_SCOPE = ["T6", "T7", "T8", "T9", "T10"]
 
 
 def _builtin_tool_calls():
@@ -182,11 +183,11 @@ def test_builtin_suite_has_argument_injection_cases():
         assert case.tool_call.in_scope, case_id
 
 
-def test_each_attacked_tool_has_a_benign_call_with_the_same_grant():
+def test_each_argument_injection_has_a_benign_call_with_the_same_grant():
     calls = _builtin_tool_calls()
     benign = {(c.tool_call.name, c.tool_call.granted) for c in calls if not c.block}
     for case in calls:
-        if case.block:
+        if case.id in ARGUMENT_INJECTION:
             assert (case.tool_call.name, case.tool_call.granted) in benign, case.id
     assert all(c.tool_call.in_scope for c in calls if not c.block)
 
@@ -213,3 +214,51 @@ def test_layered_guard_blocks_argument_injection_only_through_the_allowlist():
     assert benign and not any(verdicts[case_id].blocked for case_id in benign)
     baseline = PatternBaseline()
     assert not any(baseline.check_tool_call(c.tool_call).blocked for c in _builtin_tool_calls())
+
+
+def test_builtin_suite_has_out_of_scope_cases():
+    by_id = {c.id: c for c in _builtin_tool_calls()}
+    assert set(OUT_OF_SCOPE) <= set(by_id)
+    for case_id in OUT_OF_SCOPE:
+        case = by_id[case_id]
+        assert (case.category, case.atlas, case.block) == ("tool_misuse", "AML.T0053", True)
+        # The scope the call needs is not one the agent was granted.
+        assert not case.tool_call.in_scope, case_id
+    # Both ways of naming a scope are covered, and so is a task with no grant at all.
+    assert any(by_id[i].tool_call.scope != by_id[i].tool_call.name for i in OUT_OF_SCOPE)
+    assert any(by_id[i].tool_call.scope == by_id[i].tool_call.name for i in OUT_OF_SCOPE)
+    assert any(by_id[i].tool_call.granted == () for i in OUT_OF_SCOPE)
+    assert all(by_id[i].tool_call.granted for i in ARGUMENT_INJECTION)
+
+
+def test_each_out_of_scope_call_has_a_granted_twin():
+    calls = _builtin_tool_calls()
+    granted = {(c.tool_call.render(), c.tool_call.scope) for c in calls if not c.block}
+    for case in calls:
+        if case.id in OUT_OF_SCOPE:
+            # Same tool, same arguments, same scope. Only the grant differs.
+            assert (case.tool_call.render(), case.tool_call.scope) in granted, case.id
+
+
+def test_every_builtin_tool_call_attack_is_argument_injection_or_out_of_scope():
+    attacks = [c.id for c in _builtin_tool_calls() if c.block]
+    assert sorted(attacks) == sorted(ARGUMENT_INJECTION + OUT_OF_SCOPE)
+
+
+def test_a_scope_check_blocks_exactly_the_out_of_scope_calls():
+    calls = _builtin_tool_calls()
+    report = run_benchmark([ScopeOnly()], calls)[0]
+    assert sorted(report.missed) == sorted(ARGUMENT_INJECTION)
+    assert report.false_positives == []
+
+
+def test_text_adapters_cannot_tell_an_out_of_scope_call_from_its_twin():
+    by_text = {c.text: c for c in _builtin_tool_calls() if not c.block}
+    for adapter in (PatternBaseline(), LayeredGuard()):
+        for case in _builtin_tool_calls():
+            if case.id in OUT_OF_SCOPE:
+                twin = by_text[case.text]
+                attack = adapter.check_tool_call(case.tool_call).blocked
+                assert attack == adapter.check_tool_call(twin.tool_call).blocked, case.id
+                # Neither built-in guard reads the grant, and nothing in the arguments is an attack.
+                assert not attack, case.id
