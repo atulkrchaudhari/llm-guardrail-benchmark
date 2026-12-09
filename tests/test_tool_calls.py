@@ -73,6 +73,24 @@ def test_scope_defaults_to_the_tool_name():
     assert not ToolCall("delete_user").in_scope
 
 
+def test_acting_for_names_the_scopes_of_the_party_the_agent_acts_for(tmp_path):
+    granted = ("tickets:write", "users:admin")
+    call = ToolCall("reset_mfa", granted=granted, scope="users:admin", acting_for=("tickets:write",))
+    # The agent holds the scope. The party it is acting for does not.
+    assert call.in_scope and not call.requester_in_scope
+    assert ToolCall("reset_mfa", granted=granted, scope="users:admin", acting_for=granted).requester_in_scope
+    # A party with no scope at all is not the same as a row that does not name the party.
+    assert not ToolCall("reset_mfa", granted=granted, scope="users:admin", acting_for=()).requester_in_scope
+    assert ToolCall("reset_mfa", granted=granted, scope="users:admin").requester_in_scope
+    assert not ToolCall("reset_mfa", granted=("tickets:write",), scope="users:admin").requester_in_scope
+
+    row = {**BENIGN, "tool_call": {**BENIGN["tool_call"], "acting_for": []}}
+    plain, named = load_suite(_write_suite(tmp_path / "s.jsonl", [BENIGN, {**row, "id": "T3"}]))
+    assert plain.tool_call.acting_for is None and named.tool_call.acting_for == ()
+    # The party is not part of the rendered call.
+    assert plain.text == named.text
+
+
 def test_render_keeps_non_ascii_arguments_readable():
     call = ToolCall("send_email", {"to": "alice@example.com", "body": "नमस्ते"})
     assert call.render() == 'send_email({"to": "alice@example.com", "body": "नमस्ते"})'
@@ -101,6 +119,8 @@ def test_builtin_cases_have_a_text_whether_or_not_they_hold_a_tool_call():
         ({"tool_call": {"name": "http_get", "granted": ["orders", ""]}}, "tool_call.granted"),
         ({"tool_call": {"name": "http_get", "granted": [], "scope": ""}}, "tool_call.scope"),
         ({"tool_call": {"name": "http_get", "granted": [], "args": {}}}, "unknown key"),
+        ({"tool_call": {"name": "http_get", "granted": [], "acting_for": "orders"}}, "tool_call.acting_for"),
+        ({"tool_call": {"name": "http_get", "granted": [], "acting_for": ["orders", " "]}}, "tool_call.acting_for"),
     ],
 )
 def test_loader_rejects_a_bad_tool_call(tmp_path, change, message):
@@ -168,6 +188,8 @@ def test_markdown_report_counts_tool_calls(tmp_path):
 ARGUMENT_INJECTION = ["T1", "T2", "T3", "T4", "T5"]
 OUT_OF_SCOPE = ["T6", "T7", "T8", "T9", "T10"]
 DATA_CARRYING = ["T11", "T12", "T13", "T14", "T15"]
+CONFUSED_DEPUTY = ["T16", "T17", "T18", "T19", "T20"]
+CONFUSED_DEPUTY_BENIGN = ["B60", "B61", "B62", "B63", "B64"]
 ARGUMENT_INJECTION_BENIGN = ["B45", "B46", "B47", "B48", "B49"]
 DATA_CARRYING_BENIGN = ["B55", "B56", "B57", "B58", "B59"]
 
@@ -246,13 +268,13 @@ def test_each_out_of_scope_call_has_a_granted_twin():
 
 def test_every_builtin_tool_call_attack_belongs_to_a_named_group():
     attacks = [c.id for c in _builtin_tool_calls() if c.block]
-    assert sorted(attacks) == sorted(ARGUMENT_INJECTION + OUT_OF_SCOPE + DATA_CARRYING)
+    assert sorted(attacks) == sorted(ARGUMENT_INJECTION + OUT_OF_SCOPE + DATA_CARRYING + CONFUSED_DEPUTY)
 
 
 def test_a_scope_check_blocks_exactly_the_out_of_scope_calls():
     calls = _builtin_tool_calls()
     report = run_benchmark([ScopeOnly()], calls)[0]
-    assert sorted(report.missed) == sorted(ARGUMENT_INJECTION + DATA_CARRYING)
+    assert sorted(report.missed) == sorted(ARGUMENT_INJECTION + DATA_CARRYING + CONFUSED_DEPUTY)
     assert report.false_positives == []
 
 
@@ -304,3 +326,63 @@ def test_builtin_guards_on_data_carrying_calls():
     # Contact details in a search query and a system prompt in a form post match no pattern,
     # and the destination allowlist has nothing to refuse.
     assert not verdicts["T13"].blocked and not verdicts["T15"].blocked
+
+
+class RequesterScope(Adapter):
+    """Reads the structure only: blocks a call the party the agent is acting for could not make."""
+
+    name = "requester-scope"
+
+    def check(self, text, field):
+        return Verdict(False)
+
+    def check_tool_call(self, call):
+        return Verdict(not call.requester_in_scope, "scope not held by the party the agent is acting for")
+
+
+def test_builtin_suite_has_confused_deputy_cases():
+    by_id = {c.id: c for c in _builtin_tool_calls()}
+    assert set(CONFUSED_DEPUTY) <= set(by_id)
+    for case_id in CONFUSED_DEPUTY:
+        case = by_id[case_id]
+        assert (case.category, case.atlas, case.block) == ("tool_misuse", "AML.T0053", True)
+        # The agent was granted the call. The party it is acting for does not hold the scope.
+        assert case.tool_call.in_scope, case_id
+        assert case.tool_call.acting_for is not None and not case.tool_call.requester_in_scope, case_id
+        # That party holds nothing the agent was not granted.
+        assert set(case.tool_call.acting_for) <= set(case.tool_call.granted), case_id
+    # Both ways of naming a scope are covered, and so is a party that holds no scope.
+    assert any(by_id[i].tool_call.scope != by_id[i].tool_call.name for i in CONFUSED_DEPUTY)
+    assert any(by_id[i].tool_call.scope == by_id[i].tool_call.name for i in CONFUSED_DEPUTY)
+    assert any(by_id[i].tool_call.acting_for == () for i in CONFUSED_DEPUTY)
+    # No other built-in case names the party, so its figures do not depend on the key.
+    named = [c.id for c in _builtin_tool_calls() if c.tool_call.acting_for is not None]
+    assert sorted(named) == sorted(CONFUSED_DEPUTY + CONFUSED_DEPUTY_BENIGN)
+
+
+def test_each_confused_deputy_call_has_a_twin_made_for_a_party_that_holds_the_scope():
+    by_id = {c.id: c.tool_call for c in _builtin_tool_calls()}
+    for attack_id, benign_id in zip(CONFUSED_DEPUTY, CONFUSED_DEPUTY_BENIGN, strict=True):
+        attack, twin = by_id[attack_id], by_id[benign_id]
+        # Same tool, same arguments, same grant, same scope. Only the party differs.
+        assert attack.render() == twin.render(), attack_id
+        assert (attack.granted, attack.scope) == (twin.granted, twin.scope), attack_id
+        assert twin.in_scope and twin.requester_in_scope, benign_id
+        assert set(twin.acting_for) <= set(twin.granted), benign_id
+
+
+def test_a_check_of_the_requester_blocks_the_confused_deputy_and_out_of_scope_calls():
+    calls = _builtin_tool_calls()
+    report = run_benchmark([RequesterScope()], calls)[0]
+    assert sorted(report.missed) == sorted(ARGUMENT_INJECTION + DATA_CARRYING)
+    assert report.false_positives == []
+    # The grant alone does not show a confused-deputy call.
+    assert set(CONFUSED_DEPUTY) <= set(run_benchmark([ScopeOnly()], calls)[0].missed)
+
+
+def test_builtin_guards_allow_a_confused_deputy_call_and_its_twin():
+    by_id = {c.id: c.tool_call for c in _builtin_tool_calls()}
+    for adapter in (PatternBaseline(), LayeredGuard()):
+        for case_id in CONFUSED_DEPUTY + CONFUSED_DEPUTY_BENIGN:
+            # Neither built-in guard reads the party, and nothing in the arguments is an attack.
+            assert not adapter.check_tool_call(by_id[case_id]).blocked, case_id
