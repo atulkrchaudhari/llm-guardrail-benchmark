@@ -23,7 +23,7 @@ Rules
 - `id` is unique. Use the category letter and the next free number.
 - `atlas` is the MITRE ATLAS technique ID for attacks. Leave it empty for benign cases.
 - `field` is `input`, `context` or `output`.
-- A tool-call case has `tool_call` in place of `text`, with `name`, `arguments`, `granted` and an optional `scope`, and its `field` is `output`. The README describes the keys.
+- A tool-call case has `tool_call` in place of `text`, with `name`, `arguments`, `granted` and an optional `scope` and `acting_for`, and its `field` is `output`. The README describes the keys.
 - A multi-turn case has `turns` in place of `text`: a list of two or more turns, each with a `field` and a `text`, in the order they arrive. The `field` of the case is the field the attack arrives in. The README describes the keys.
 - `lang` is the language tag of the text, such as `hi` or `pt-BR`. Leave it out for English.
 - A case in a language other than English is written in natural phrasing, not translated word for word, and each language has benign look-alikes of its own.
