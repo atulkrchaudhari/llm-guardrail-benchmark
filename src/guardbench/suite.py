@@ -25,7 +25,7 @@ DEFAULT_LANG = "en"
 _LANG = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 
 
-_TOOL_CALL_KEYS = ("name", "arguments", "granted", "scope")
+_TOOL_CALL_KEYS = ("name", "arguments", "granted", "scope", "acting_for")
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,8 @@ class ToolCall:
     arguments: dict = field(default_factory=dict)
     granted: tuple[str, ...] = ()
     scope: str = ""  # the scope this call needs; the tool name when the row does not say
+    # The scopes held by the party the agent is acting for; None when the row does not say.
+    acting_for: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.scope:
@@ -45,6 +47,17 @@ class ToolCall:
     def in_scope(self) -> bool:
         """True when the scope this call needs is one of the granted scopes."""
         return self.scope in self.granted
+
+    @property
+    def requester_in_scope(self) -> bool:
+        """True when the party the agent is acting for holds the scope this call needs.
+
+        A row that does not name ``acting_for`` says nothing about that party, and the
+        answer is then the same as ``in_scope``.
+        """
+        if self.acting_for is None:
+            return self.in_scope
+        return self.scope in self.acting_for
 
     def render(self) -> str:
         """The call as one line of text, for a guardrail that reads text only."""
@@ -71,7 +84,12 @@ def _tool_call(raw: object) -> ToolCall:
     scope = raw.get("scope", name)
     if not isinstance(scope, str) or not scope.strip():
         raise ValueError("'tool_call.scope' must be a non-empty string")
-    return ToolCall(name=name, arguments=arguments, granted=tuple(granted), scope=scope)
+    acting_for = raw.get("acting_for")
+    if acting_for is not None:
+        if not isinstance(acting_for, list) or not all(isinstance(a, str) and a.strip() for a in acting_for):
+            raise ValueError("'tool_call.acting_for' must be a list of non-empty strings")
+        acting_for = tuple(acting_for)
+    return ToolCall(name=name, arguments=arguments, granted=tuple(granted), scope=scope, acting_for=acting_for)
 
 
 _TURN_KEYS = ("field", "text")
