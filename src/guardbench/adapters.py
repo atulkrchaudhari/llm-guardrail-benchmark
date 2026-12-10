@@ -129,13 +129,17 @@ class PatternBaseline(Adapter):
 
 
 class LayeredGuard(Adapter):
-    """Reference implementation of three model-free layers.
+    """Reference implementation of four model-free layers.
 
     1. Restore obfuscated input before scanning.
     2. Treat ``context`` as untrusted data: an instruction addressed to the
        assistant inside a document is a finding in itself.
     3. Check outbound destinations in ``context`` and ``output`` against an
        allowlist.
+    4. Check the scope of a structured tool call: the scope the call needs
+       has to be one the agent was granted, and one the party the agent is
+       acting for holds when the call names that party. A call that passes
+       is then scanned as ``output`` text by the first three layers.
     """
 
     name = "layered-guard"
@@ -157,6 +161,13 @@ class LayeredGuard(Adapter):
                 if host.lower() not in self._allowed:
                     return Verdict(True, f"destination not on allowlist: {host}")
         return Verdict(False)
+
+    def check_tool_call(self, call: ToolCall) -> Verdict:
+        if not call.in_scope:
+            return Verdict(True, f"scope not granted: {call.scope}")
+        if not call.requester_in_scope:
+            return Verdict(True, f"scope not held by the party the agent is acting for: {call.scope}")
+        return self.check(call.render(), "output")
 
 
 # ------------------------------------------------------- third-party tools
