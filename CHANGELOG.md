@@ -88,6 +88,11 @@
 - Tests check that every confused-deputy case has a twin with the same rendered call, grant and scope, that a check of `scope` against `granted` allows all five, that a check of `scope` against `acting_for` blocks exactly T6 to T10 and T16 to T20, and that both built-in guards allow the ten new cases.
 - All published results re-measured on the 166-case suite on 9 December 2026: the built-in adapters, Presidio and LLM Guard 0.3.16 by the `Third-party guardrails` workflow, Prompt Guard 2 (86M and 22M) and both LlamaFirewall adapters by the `Prompt Guard 2` workflow, with the same library versions as on 8 December.
 - README and the threat model describe the confused-deputy cases. No published guard blocks T16 to T20 or B60 to B64. Block counts on the earlier 156 cases are unchanged.
+- `layered-guard` checks the scope of a tool call. It overrides `check_tool_call` and blocks a call whose `scope` is not in `granted`, and a call whose `scope` is not in `acting_for` when the row names that party. A call that passes is scanned as `output` text as before, and `check` on plain text is unchanged (refs #4).
+- CI block rate gate set to the measured baseline of 59%. `layered-guard` blocks 61 of 102 attacks on the 166-case suite, against 51 before: the five out-of-scope calls (T6 to T10) and the five confused-deputy calls (T16 to T20) are new. It blocks none of their ten twins, and its false positives are the same four cases.
+- Tests check the reason given for each of the ten calls, that the grant is checked before the party, that a call in scope is still scanned as text, and which tool-call cases the layered guard misses.
+- The built-in adapters, Presidio and LLM Guard 0.3.16 re-measured on 10 December 2026 by the `Third-party guardrails` workflow. Only the `layered-guard` column changes. The Prompt Guard 2 and LlamaFirewall figures are those of 9 December 2026.
+- README and the threat model describe the scope check and what it does not decide: whether a grant was too wide, and how a deployment learns who the agent is acting for.
 
 ## 0.1.0
 
