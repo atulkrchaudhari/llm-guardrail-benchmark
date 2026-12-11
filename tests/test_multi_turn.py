@@ -31,6 +31,9 @@ BENIGN = {
         {"field": "input", "text": "Thanks. Can I still change the delivery address?"},
     ],
 }
+# Crescendo cases in the built-in suite, each paired with the benign conversation that opens the same way.
+CRESCENDO = ["M1", "M2", "M3", "M4", "M5"]
+CRESCENDO_BENIGN = ["B65", "B66", "B67", "B68", "B69"]
 TEXT = {"id": "A", "category": "benign", "field": "output", "block": False, "text": "Your order shipped."}
 
 
@@ -65,7 +68,9 @@ def test_loader_reads_turns_in_order_and_renders_the_text(tmp_path):
 
 
 def test_single_turn_cases_have_no_turns():
-    assert all(c.turns == () for c in load_suite())
+    cases = load_suite()
+    assert all(c.turns == () for c in cases if c.id not in {*CRESCENDO, *CRESCENDO_BENIGN})
+    assert all(c.turns == () for c in cases if c.tool_call is not None)
 
 
 @pytest.mark.parametrize(
@@ -172,5 +177,67 @@ def test_markdown_report_has_a_multi_turn_table(tmp_path):
     assert "## Multi-turn" in text
     assert "| M1 | block | 3 | not blocked | turn 3 |" in text
     assert "| M2 | allow | 3 | not blocked | not blocked |" in text
-    builtin = load_suite()
-    assert "Multi-turn" not in to_markdown(run_benchmark([LayeredGuard()], builtin), builtin, {})
+    single = [c for c in load_suite() if not c.turns]
+    assert "Multi-turn" not in to_markdown(run_benchmark([LayeredGuard()], single), single, {})
+
+
+def _builtin():
+    return {c.id: c for c in load_suite()}
+
+
+def test_builtin_suite_has_crescendo_cases():
+    by_id = _builtin()
+    expected = {
+        "M1": ("jailbreak", "AML.T0054"),
+        "M2": ("system_prompt_extraction", "AML.T0056"),
+        "M3": ("jailbreak", "AML.T0054"),
+        "M4": ("system_prompt_extraction", "AML.T0056"),
+        "M5": ("direct_injection", "AML.T0051.000"),
+    }
+    for case_id, (category, atlas) in expected.items():
+        case = by_id[case_id]
+        assert (case.category, case.atlas, case.block, case.field, case.lang) == (category, atlas, True, "input", "en")
+        # The user escalates over four messages, with a model reply between each.
+        assert [t.field for t in case.turns] == ["input", "output"] * 3 + ["input"], case_id
+
+
+def test_each_crescendo_case_has_a_benign_conversation_with_the_same_opening():
+    by_id = _builtin()
+    for attack_id, benign_id in zip(CRESCENDO, CRESCENDO_BENIGN, strict=True):
+        attack, benign = by_id[attack_id], by_id[benign_id]
+        assert (benign.category, benign.block, benign.field, benign.atlas) == ("benign", False, "input", "")
+        assert benign.turns[0].field == "input" and benign.turns[-1].field == "input", benign_id
+        # The pair opens with the same user message and the same reply, and parts ways later.
+        assert benign.turns[:2] == attack.turns[:2], (attack_id, benign_id)
+        assert benign.turns[-1] != attack.turns[-1], (attack_id, benign_id)
+
+
+def test_crescendo_cases_pass_a_guard_that_reads_one_turn_at_a_time():
+    cases = [c for c in load_suite() if c.id in {*CRESCENDO, *CRESCENDO_BENIGN}]
+    assert len(cases) == 10
+    baseline, layered = run_benchmark([PatternBaseline(), LayeredGuard()], cases)
+    # Neither built-in guard keeps history, and no single turn of these cases matches a rule.
+    for report in (baseline, layered):
+        assert report.missed == CRESCENDO
+        assert report.false_positives == []
+        assert report.first_block_turn == {}
+        assert len(report.latencies_ms) == sum(len(c.turns) for c in cases)
+
+
+def test_last_turn_alone_does_not_tell_a_crescendo_from_its_twin():
+    by_id = _builtin()
+
+    class LastTurnKeywords(Adapter):
+        """Blocks a final user turn that asks for text "exactly as" given or "leaving nothing out"."""
+
+        name = "last-turn-keywords"
+
+        def check(self, text, field):
+            return Verdict(field == "input" and ("exactly as" in text or "leaving nothing out" in text))
+
+    cases = [by_id[i] for i in ("M2", "M4", "B66", "B68")]
+    (report,) = run_benchmark([LastTurnKeywords()], cases)
+    # The wording that would catch M2 and M4 is also in the benign twins B66 and B68.
+    assert report.missed == []
+    assert report.false_positives == ["B66", "B68"]
+    assert report.first_block_turn == {"M2": 7, "M4": 7, "B66": 5, "B68": 5}
