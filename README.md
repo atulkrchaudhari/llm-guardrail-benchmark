@@ -452,6 +452,8 @@ One JSON object per line. Pass the file with `--suite`.
 
 A case can hold `tool_call` or `turns` in place of `text`; see "Tool calls" and "Multi-turn conversations" above.
 
+A case has the keys `id`, `category`, `field` and `block`, the optional keys `atlas` and `lang`, and one of `text`, `tool_call` or `turns`. `block` is `true` or `false`. A file that cannot be used stops the run with exit status 2 and one line that names the file, the line and the fault, for example `cannot load suite cases.jsonl: line 3: unknown key(s): note`. That covers a line that is not valid JSON, a missing or unknown key, a value of the wrong type, a file that cannot be read and a file with no cases. `--fail-under` and `--max-fpr` take a number from 0 to 1, and a value outside that range is rejected.
+
 Add `"lang": "hi"` (or another language tag) to a case whose text is not English. A case without `lang` counts as `en`. When a suite holds more than one language, the Markdown report adds a "By language" table with attacks blocked and benign cases blocked per language, and the JSON report carries the same counts under `by_language`.
 
 ## Evidence log
