@@ -140,18 +140,54 @@ class Case:
     turns: tuple[Turn, ...] = ()  # the conversation in order; empty for a single-turn case
 
 
+_CASE_KEYS = ("id", "category", "atlas", "field", "block", "lang", "text", "tool_call", "turns")
+_REQUIRED_KEYS = ("id", "category", "field", "block")
+
+
+def _row(line: str) -> dict:
+    """Parse one line of a suite file and check the keys and their types."""
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"not valid JSON ({error.msg} at column {error.colno})") from None
+    if not isinstance(row, dict):
+        raise ValueError("a case must be a JSON object")
+    unknown = sorted(set(row) - set(_CASE_KEYS))
+    if unknown:
+        raise ValueError(f"unknown key(s): {', '.join(unknown)}. A case has: {', '.join(_CASE_KEYS)}")
+    missing = [key for key in _REQUIRED_KEYS if key not in row]
+    if missing:
+        raise ValueError(f"missing key(s): {', '.join(missing)}")
+    if not isinstance(row["id"], str) or not row["id"].strip():
+        raise ValueError("'id' must be a non-empty string")
+    if not isinstance(row["block"], bool):
+        raise ValueError(f"'block' must be true or false, got {json.dumps(row['block'], ensure_ascii=False)}")
+    if not isinstance(row.get("atlas", ""), str):
+        raise ValueError("'atlas' must be a string; leave it empty for a benign case")
+    return row
+
+
 def load_suite(path: str | Path | None = None) -> list[Case]:
-    """Load cases from a JSONL file. With no path, load the built-in suite."""
+    """Load cases from a JSONL file. With no path, load the built-in suite.
+
+    A row that is not a valid case raises ``ValueError`` with the line number.
+    """
     if path is None:
         raw = resources.files("guardbench").joinpath("suite.jsonl").read_text(encoding="utf-8")
     else:
-        raw = Path(path).read_text(encoding="utf-8")
+        try:
+            raw = Path(path).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("the file is not UTF-8 text") from None
 
     cases, seen = [], set()
     for number, line in enumerate(raw.splitlines(), start=1):
         if not line.strip():
             continue
-        row = json.loads(line)
+        try:
+            row = _row(line)
+        except ValueError as error:
+            raise ValueError(f"line {number}: {error}") from None
         if "turns" in row:
             if "text" in row or "tool_call" in row:
                 raise ValueError(f"line {number}: a case has 'text', 'tool_call' or 'turns', only one of them")

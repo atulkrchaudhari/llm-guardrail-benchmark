@@ -20,6 +20,17 @@ from .runner import run_benchmark
 from .suite import FIELDS, load_suite
 
 
+def _rate(value: str) -> float:
+    """An option value that is a rate: a number from 0 to 1."""
+    try:
+        rate = float(value)
+    except ValueError:
+        rate = -1.0
+    if not 0.0 <= rate <= 1.0:
+        raise argparse.ArgumentTypeError(f"must be a number from 0 to 1, such as 0.85 for 85%, got {value!r}")
+    return rate
+
+
 def _cmd_list(_: argparse.Namespace) -> int:
     for name, cls in REGISTRY.items():
         reason = cls().setup()
@@ -46,7 +57,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("no adapter is available to run", file=sys.stderr)
         return 2
 
-    cases = load_suite(args.suite)
+    try:
+        suite = load_suite(args.suite)
+    except (OSError, ValueError) as error:
+        reason = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
+        print(f"cannot load suite {args.suite or 'built-in'}: {reason}", file=sys.stderr)
+        return 2
+    if not suite:
+        print(f"suite {args.suite or 'built-in'} has no cases", file=sys.stderr)
+        return 2
+    cases = suite
     fields = None
     if args.fields:
         fields = [f.strip() for f in args.fields.split(",") if f.strip()]
@@ -62,7 +82,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     langs = None
     if args.lang:
         langs = list(dict.fromkeys(tag.strip() for tag in args.lang.split(",") if tag.strip()))
-        available = list(dict.fromkeys(c.lang for c in load_suite(args.suite)))
+        available = list(dict.fromkeys(c.lang for c in suite))
         bad = [tag for tag in langs if tag not in available]
         if bad or not langs:
             print(
@@ -82,7 +102,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     else:
         text = to_markdown(reports, cases, skipped, fields, langs)
     if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
+        try:
+            Path(args.out).write_text(text, encoding="utf-8")
+        except OSError as error:
+            print(f"cannot write the report to {args.out}: {error.strerror or error}", file=sys.stderr)
+            return 2
     else:
         print(text)
 
@@ -121,8 +145,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--lang", help="comma-separated language tags to score, such as en or hi (default: all)")
     run.add_argument("--format", choices=("md", "json"), default="md")
     run.add_argument("--out", help="write the report to this file instead of stdout")
-    run.add_argument("--fail-under", type=float, help="exit 1 if any adapter's block rate is below this (0 to 1)")
-    run.add_argument("--max-fpr", type=float, help="exit 1 if any adapter's false positive rate is above this")
+    run.add_argument("--fail-under", type=_rate, help="exit 1 if any adapter's block rate is below this (0 to 1)")
+    run.add_argument("--max-fpr", type=_rate, help="exit 1 if any adapter's false positive rate is above this")
     run.set_defaults(func=_cmd_run)
 
     verify = sub.add_parser("verify-log", help="verify a hash-chained evidence log")
