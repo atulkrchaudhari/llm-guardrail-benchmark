@@ -21,6 +21,15 @@ def _digest(body: dict) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _record(line: str) -> dict | None:
+    """One line of a log as a record, or None when the line is not a JSON object."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
 class EvidenceLog:
     """Writes one JSON record per guardrail decision."""
 
@@ -31,7 +40,13 @@ class EvidenceLog:
         if self.path.exists():
             lines = self.path.read_text(encoding="utf-8").splitlines()
             if lines:
-                self._prev = json.loads(lines[-1])["hash"]
+                last = _record(lines[-1])
+                if last is None or not isinstance(last.get("hash"), str):
+                    raise ValueError(
+                        f"cannot resume {self.path}: line {len(lines)} is not a record with a hash. "
+                        "Check the file with verify_chain before writing to it."
+                    )
+                self._prev = last["hash"]
 
     @property
     def head(self) -> str:
@@ -74,12 +89,22 @@ class EvidenceLog:
 
 
 def verify_chain(path: str | Path, expected_head: str | None = None) -> tuple[bool, str]:
-    """Check every link in the chain. Returns (ok, message)."""
+    """Check every link in the chain. Returns (ok, message).
+
+    A line that is not a JSON object is a finding like any other, reported with
+    its line number. A file that cannot be read raises ``OSError``, and one
+    that is not UTF-8 text raises ``UnicodeDecodeError``.
+    """
     prev = GENESIS
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     for number, line in enumerate(lines, start=1):
-        record = json.loads(line)
+        record = _record(line)
+        if record is None:
+            what = "is empty" if not line.strip() else "is not a JSON object"
+            return False, f"record {number}: the line {what}"
         claimed = record.pop("hash", None)
+        if not isinstance(claimed, str):
+            return False, f"record {number}: has no hash"
         if record.get("prev") != prev:
             return False, f"record {number}: does not link to the record before it"
         if _digest(record) != claimed:

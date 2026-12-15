@@ -126,7 +126,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    ok, message = verify_chain(args.file, args.head)
+    try:
+        ok, message = verify_chain(args.file, args.head)
+    except UnicodeDecodeError:
+        print(f"cannot read log {args.file}: the file is not UTF-8 text", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"cannot read log {args.file}: {error.strerror or error}", file=sys.stderr)
+        return 2
     print(("OK: " if ok else "TAMPERED: ") + message)
     return 0 if ok else 1
 
