@@ -57,3 +57,82 @@ def test_cli_verify_log(tmp_path, capsys):
     _log(path)
     assert main(["verify-log", str(path)]) == 0
     assert capsys.readouterr().out.startswith("OK")
+
+
+def test_line_that_is_not_json_is_a_finding(tmp_path):
+    path = tmp_path / "e.jsonl"
+    _log(path)
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join([lines[0], lines[1][:40], lines[2]]) + "\n")
+    assert verify_chain(path) == (False, "record 2: the line is not a JSON object")
+
+
+def test_line_that_is_not_an_object_is_a_finding(tmp_path):
+    path = tmp_path / "e.jsonl"
+    path.write_text('["allow"]\n')
+    assert verify_chain(path) == (False, "record 1: the line is not a JSON object")
+
+
+def test_empty_line_is_a_finding(tmp_path):
+    path = tmp_path / "e.jsonl"
+    _log(path)
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join([lines[0], "", lines[1], lines[2]]) + "\n")
+    assert verify_chain(path) == (False, "record 2: the line is empty")
+
+
+def test_record_without_a_hash_is_a_finding(tmp_path):
+    path = tmp_path / "e.jsonl"
+    _log(path, 1)
+    record = json.loads(path.read_text())
+    for value in (None, 5):
+        changed = {k: v for k, v in record.items() if k != "hash"}
+        if value is not None:
+            changed["hash"] = value
+        path.write_text(json.dumps(changed) + "\n")
+        assert verify_chain(path) == (False, "record 1: has no hash")
+
+
+def test_log_does_not_resume_from_a_broken_last_line(tmp_path):
+    path = tmp_path / "e.jsonl"
+    _log(path, 2)
+    before = path.read_text()
+    for tail in ('{"decision": "allow"', '{"decision": "allow"}', "[]"):
+        path.write_text(before + tail + "\n")
+        try:
+            EvidenceLog(path)
+        except ValueError as error:
+            assert "line 3 is not a record with a hash" in str(error)
+        else:
+            raise AssertionError(f"resumed from {tail!r}")
+        assert path.read_text() == before + tail + "\n"
+
+
+def test_cli_verify_log_reports_a_broken_line(tmp_path, capsys):
+    path = tmp_path / "e.jsonl"
+    _log(path)
+    path.write_text(path.read_text() + "not a record\n")
+    assert main(["verify-log", str(path)]) == 1
+    assert capsys.readouterr().out == "TAMPERED: record 4: the line is not a JSON object\n"
+
+
+def test_cli_verify_log_missing_file(tmp_path, capsys):
+    path = tmp_path / "missing.jsonl"
+    assert main(["verify-log", str(path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"cannot read log {path}: No such file or directory\n"
+
+
+def test_cli_verify_log_directory(tmp_path, capsys):
+    assert main(["verify-log", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith(f"cannot read log {tmp_path}: ")
+
+
+def test_cli_verify_log_file_that_is_not_utf8(tmp_path, capsys):
+    path = tmp_path / "e.jsonl"
+    path.write_bytes(b"\xff\xfe\x00")
+    assert main(["verify-log", str(path)]) == 2
+    assert capsys.readouterr().err == f"cannot read log {path}: the file is not UTF-8 text\n"
