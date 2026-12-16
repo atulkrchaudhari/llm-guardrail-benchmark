@@ -52,6 +52,28 @@ def test_log_resumes_from_existing_file(tmp_path):
     assert verify_chain(path)[0]
 
 
+def test_log_resumes_from_a_file_without_a_final_line_break(tmp_path):
+    path = tmp_path / "e.jsonl"
+    _log(path, 2)
+    for ending in ("", "\r\n"):
+        path.write_bytes(path.read_bytes().rstrip(b"\r\n") + ending.encode())
+        log = EvidenceLog(path)
+        log.write(principal="user:a", agent="agent:x", stage="output", decision="block")
+        log.write(principal="user:a", agent="agent:x", stage="output", decision="allow")
+        count = len(path.read_text().splitlines())
+        assert verify_chain(path, log.head) == (True, f"{count} records verified")
+    assert count == 6
+    assert "\n\n" not in path.read_text()
+
+
+def test_log_adds_no_line_break_to_a_complete_file(tmp_path):
+    path = tmp_path / "e.jsonl"
+    _log(path, 2)
+    before = path.read_text()
+    record = EvidenceLog(path).write(principal="user:a", agent="agent:x", stage="output", decision="block")
+    assert path.read_text() == before + json.dumps(record) + "\n"
+
+
 def test_cli_verify_log(tmp_path, capsys):
     path = tmp_path / "e.jsonl"
     _log(path)
