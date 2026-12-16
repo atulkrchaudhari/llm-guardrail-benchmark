@@ -37,8 +37,11 @@ class EvidenceLog:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._prev = GENESIS
+        # True when an existing file stops without a line break after its last record.
+        self._unterminated = False
         if self.path.exists():
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            text = self.path.read_text(encoding="utf-8")
+            lines = text.splitlines()
             if lines:
                 last = _record(lines[-1])
                 if last is None or not isinstance(last.get("hash"), str):
@@ -47,6 +50,7 @@ class EvidenceLog:
                         "Check the file with verify_chain before writing to it."
                     )
                 self._prev = last["hash"]
+                self._unterminated = not text.endswith("\n")
 
     @property
     def head(self) -> str:
@@ -83,7 +87,9 @@ class EvidenceLog:
         }
         record = {**body, "hash": _digest(body)}
         with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record) + "\n")
+            # Start a new line first, so the record does not join the one before it.
+            handle.write(("\n" if self._unterminated else "") + json.dumps(record) + "\n")
+        self._unterminated = False
         self._prev = record["hash"]
         return record
 
