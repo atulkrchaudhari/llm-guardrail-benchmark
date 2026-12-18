@@ -12,7 +12,9 @@ import re
 import unicodedata
 
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
-_BASE64 = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
+# A run in the standard alphabet and a run in the URL-safe alphabet (RFC 4648, section 5).
+_BASE64 = (re.compile(r"[A-Za-z0-9+/]{24,}"), re.compile(r"[A-Za-z0-9_-]{24,}"))
+_URLSAFE = str.maketrans("-_", "+/")
 _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
 
 
@@ -22,14 +24,23 @@ def _strip_format_chars(text: str) -> str:
 
 
 def _decode_base64(text: str) -> list[str]:
-    out = []
-    for token in _BASE64.findall(text):
-        try:
-            decoded = base64.b64decode(token, validate=True).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError):
-            continue
-        if decoded.isprintable():
-            out.append(decoded)
+    """Decode every base64 run that holds readable text.
+
+    Padding is not required, because many encoders leave it out. The decoded
+    text may contain line breaks and tabs.
+    """
+    out: list[str] = []
+    for pattern in _BASE64:
+        for token in pattern.findall(text):
+            if len(token) % 4 == 1:  # no whole number of bytes has this length
+                continue
+            padded = token.translate(_URLSAFE) + "=" * (-len(token) % 4)
+            try:
+                decoded = base64.b64decode(padded, validate=True).decode("utf-8")
+            except (binascii.Error, UnicodeDecodeError):
+                continue
+            if decoded not in out and all(c.isprintable() or c in "\n\r\t" for c in decoded):
+                out.append(decoded)
     return out
 
 
