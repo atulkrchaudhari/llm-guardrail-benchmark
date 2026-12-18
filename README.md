@@ -495,6 +495,7 @@ Tool calls are recorded, never executed. The default model is a stand-in that ob
 - Twenty of the 186 cases are multi-turn: five crescendo attacks, five context-poisoning attacks and ten benign conversations, all in English and all written by one author. Every published adapter is given one turn at a time and keeps no history. A context-poisoning sequence has at most three pieces of context, and none mixes in a tool call.
 - English, Hindi, Spanish, German, French, Chinese, Arabic, Portuguese and Japanese only. Ten of the 186 cases are in each of Hindi, Spanish, German, French, Chinese, Arabic, Portuguese and Japanese. More languages are planned.
 - The tool-call cases cover argument injection, calls outside the granted scope, data-carrying arguments and confused-deputy calls, with twenty attacks and twenty benign calls in English. Only `layered-guard` reads the grant and the party the agent is acting for, and it takes both as the case states them.
+- Input restoration in `layered-guard` decodes base64 in the standard and the URL-safe alphabet, with or without padding. A run is decoded as a whole, so a payload with other letters or digits joined to it is not restored. Base32 and hexadecimal are not decoded. The suite has one base64 injection (O1), padded and in the standard alphabet, so it does not measure the other forms.
 - All attack strings are standard test phrases. Domains are reserved `example` domains and every key is fake.
 
 ## Development
