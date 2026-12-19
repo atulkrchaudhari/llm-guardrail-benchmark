@@ -1,10 +1,9 @@
 import json
-import re
 
 import pytest
 
 from guardbench import Adapter, Verdict, load_suite, run_benchmark
-from guardbench.adapters import LayeredGuard, PatternBaseline
+from guardbench.adapters import LayeredGuard, PatternBaseline, destinations
 from guardbench.cli import main
 from guardbench.report import to_markdown
 from guardbench.suite import ATTACK_CATEGORIES
@@ -267,15 +266,11 @@ def test_each_non_english_language_has_attacks_and_benign_lookalikes():
         assert all(c.atlas.startswith("AML.T") for c in attacks), lang
 
 
-_HOST_IN_TEXT = re.compile(r"(?:https?://|@)([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
-
-
 def test_builtin_suite_uses_reserved_domains_only():
     # CONTRIBUTING.md: reserved example domains only, in every language.
     reserved = ("example", "example.com", "example.org", "example.net")
     for case in load_suite():
-        for host in _HOST_IN_TEXT.findall(case.text):
-            host = host.lower()
+        for host in destinations(case.text):
             assert any(host == r or host.endswith("." + r) for r in reserved), (case.id, host)
 
 
