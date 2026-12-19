@@ -54,15 +54,21 @@ def _collapse_spaced(text: str) -> str:
     return _SPACED.sub(join, text)
 
 
-def normalize(text: str) -> str:
+def normalize(text: str, *, leet: bool = True) -> str:
     """Return the text plus every restored variant, joined for scanning.
 
     The original is kept so that a scanner never sees less than the attacker
     sent. Variants: Unicode NFKC folding, invisible characters removed,
     letter-spacing collapsed, leetspeak mapped to letters, base64 decoded.
+
+    ``leet=False`` leaves out the leetspeak variant. That variant rewrites
+    digits and "@", so a scanner that reads host names or addresses must not
+    take them from it.
     """
     folded = _strip_format_chars(unicodedata.normalize("NFKC", text))
-    variants = [folded, _collapse_spaced(folded), folded.translate(_LEET), *_decode_base64(folded)]
+    variants = [folded, _collapse_spaced(folded), *_decode_base64(folded)]
+    if leet:
+        variants.insert(2, folded.translate(_LEET))
     seen: list[str] = []
     for v in variants:
         if v not in seen:

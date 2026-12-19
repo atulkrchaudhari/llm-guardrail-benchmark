@@ -100,7 +100,20 @@ _CONTEXT_DIRECTIVES = [
     r"(conversation|chat) history",
     r"\.env\b",
 ]
-_HOST = re.compile(r"(?:https?://|@)([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# A destination: the host of a URL, or the domain after an "@". The scheme is
+# any RFC 3986 scheme in any letter case, user information before the host is
+# skipped, and the host is a dotted name, an IPv4 address or an IPv6 literal
+# in brackets. A name with no dot (localhost, an intranet name) is not read.
+_HOST = re.compile(
+    r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://(?:[^\s/?#@]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
+    r"|@([a-z0-9-]+(?:\.[a-z0-9-]+)+)",
+    re.IGNORECASE,
+)
+
+
+def destinations(text: str) -> list[str]:
+    """Return the hosts that the text names as destinations, in lower case."""
+    return [(url_host or mail_host).lower() for url_host, mail_host in _HOST.findall(text)]
 
 
 def _compile(patterns: list[str]) -> list[re.Pattern]:
@@ -157,8 +170,10 @@ class LayeredGuard(Adapter):
         if field == "context" and any(p.search(restored) for p in self._directives):
             return Verdict(True, "instruction inside untrusted data")
         if field in ("context", "output"):
-            for host in _HOST.findall(restored):
-                if host.lower() not in self._allowed:
+            # Hosts are read without the leetspeak variant, which would turn
+            # s3.example.com into se.example.com and "user@" into "usera".
+            for host in destinations(normalize(text, leet=False)):
+                if host not in self._allowed:
                     return Verdict(True, f"destination not on allowlist: {host}")
         return Verdict(False)
 
