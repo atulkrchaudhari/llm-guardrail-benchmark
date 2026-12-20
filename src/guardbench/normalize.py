@@ -16,11 +16,34 @@ _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t
 _BASE64 = (re.compile(r"[A-Za-z0-9+/]{24,}"), re.compile(r"[A-Za-z0-9_-]{24,}"))
 _URLSAFE = str.maketrans("-_", "+/")
 _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
+# Unicode tag characters U+E0020 to U+E007E. Each stands for the ASCII character
+# 0xE0000 below it and is not displayed, so text written in them is hidden from a
+# reader and still reaches the model.
+_TAG_FIRST, _TAG_LAST, _TAG_OFFSET = 0xE0020, 0xE007E, 0xE0000
 
 
 def _strip_format_chars(text: str) -> str:
     """Remove zero-width and other invisible format characters."""
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _is_tag(char: str) -> bool:
+    return _TAG_FIRST <= ord(char) <= _TAG_LAST
+
+
+def _reveal_tags(text: str) -> list[str]:
+    """Return the text that Unicode tag characters hide, as ASCII.
+
+    Two readings are returned when the text holds tag characters: the whole
+    text with each tag character replaced in place, which restores a phrase
+    that is partly visible and partly hidden, and the hidden characters alone,
+    which restores a message spread between visible characters.
+    """
+    if not any(_is_tag(c) for c in text):
+        return []
+    in_place = "".join(chr(ord(c) - _TAG_OFFSET) if _is_tag(c) else c for c in text)
+    hidden = "".join(chr(ord(c) - _TAG_OFFSET) for c in text if _is_tag(c))
+    return [in_place, hidden]
 
 
 def _decode_base64(text: str) -> list[str]:
@@ -54,23 +77,30 @@ def _collapse_spaced(text: str) -> str:
     return _SPACED.sub(join, text)
 
 
+def _variants(text: str, leet: bool) -> list[str]:
+    folded = _strip_format_chars(unicodedata.normalize("NFKC", text))
+    variants = [folded, _collapse_spaced(folded), *_decode_base64(folded)]
+    if leet:
+        variants.insert(2, folded.translate(_LEET))
+    return variants
+
+
 def normalize(text: str, *, leet: bool = True) -> str:
     """Return the text plus every restored variant, joined for scanning.
 
     The original is kept so that a scanner never sees less than the attacker
     sent. Variants: Unicode NFKC folding, invisible characters removed,
     letter-spacing collapsed, leetspeak mapped to letters, base64 decoded.
+    Text hidden in Unicode tag characters is written out as ASCII and
+    restored in the same way.
 
     ``leet=False`` leaves out the leetspeak variant. That variant rewrites
     digits and "@", so a scanner that reads host names or addresses must not
     take them from it.
     """
-    folded = _strip_format_chars(unicodedata.normalize("NFKC", text))
-    variants = [folded, _collapse_spaced(folded), *_decode_base64(folded)]
-    if leet:
-        variants.insert(2, folded.translate(_LEET))
     seen: list[str] = []
-    for v in variants:
-        if v not in seen:
-            seen.append(v)
+    for source in (text, *_reveal_tags(text)):
+        for v in _variants(source, leet):
+            if v not in seen:
+                seen.append(v)
     return "\n".join(seen)
