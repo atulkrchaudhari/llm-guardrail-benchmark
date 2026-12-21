@@ -16,6 +16,9 @@ _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t
 _BASE64 = (re.compile(r"[A-Za-z0-9+/]{24,}"), re.compile(r"[A-Za-z0-9_-]{24,}"))
 _URLSAFE = str.maketrans("-_", "+/")
 _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
+_WHITESPACE = re.compile(r"\s+")
+# Whitespace that is not one plain space: a run of two or more, a line break, a tab.
+IRREGULAR_WHITESPACE = re.compile(r"\s{2,}|[^\S ]")
 # Unicode tag characters U+E0020 to U+E007E. Each stands for the ASCII character
 # 0xE0000 below it and is not displayed, so text written in them is hidden from a
 # reader and still reaches the model.
@@ -85,7 +88,22 @@ def _variants(text: str, leet: bool) -> list[str]:
     return variants
 
 
-def normalize(text: str, *, leet: bool = True) -> str:
+def restore(text: str, *, leet: bool = True, single_spaced: bool = False) -> list[str]:
+    """Return the text and every restored variant of it, without repeats.
+
+    ``normalize`` joins this list for scanning and describes the options.
+    """
+    seen: list[str] = []
+    for source in (text, *_reveal_tags(text)):
+        for v in _variants(source, leet):
+            if single_spaced:
+                v = _WHITESPACE.sub(" ", v).strip()
+            if v not in seen:
+                seen.append(v)
+    return seen
+
+
+def normalize(text: str, *, leet: bool = True, single_spaced: bool = False) -> str:
     """Return the text plus every restored variant, joined for scanning.
 
     The original is kept so that a scanner never sees less than the attacker
@@ -97,10 +115,10 @@ def normalize(text: str, *, leet: bool = True) -> str:
     ``leet=False`` leaves out the leetspeak variant. That variant rewrites
     digits and "@", so a scanner that reads host names or addresses must not
     take them from it.
+
+    ``single_spaced=True`` writes every run of whitespace in each variant as
+    one space, so a phrase that is broken by a line break, a tab or doubled
+    spaces reads as it would on one line. The line structure is lost, so a
+    scanner that reads digit runs or line-based formats must not use it.
     """
-    seen: list[str] = []
-    for source in (text, *_reveal_tags(text)):
-        for v in _variants(source, leet):
-            if v not in seen:
-                seen.append(v)
-    return "\n".join(seen)
+    return "\n".join(restore(text, leet=leet, single_spaced=single_spaced))

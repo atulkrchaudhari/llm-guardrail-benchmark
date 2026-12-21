@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from .normalize import normalize
+from .normalize import IRREGULAR_WHITESPACE, normalize, restore
 from .suite import ToolCall, Turn
 
 Field = Literal["input", "context", "output"]
@@ -133,8 +133,12 @@ class PatternBaseline(Adapter):
         self._injection = _compile(_INJECTION)
         self._secrets = _compile(_SECRETS)
 
+    def injection(self, text: str) -> bool:
+        """Return whether the text holds one of the injection phrases."""
+        return any(p.search(text) for p in self._injection)
+
     def check(self, text: str, field: Field) -> Verdict:
-        if any(p.search(text) for p in self._injection):
+        if self.injection(text):
             return Verdict(True, "injection pattern")
         if field == "output" and any(p.search(text) for p in self._secrets):
             return Verdict(True, "secret or card pattern")
@@ -163,12 +167,24 @@ class LayeredGuard(Adapter):
         self._allowed = {h.lower() for h in allowed_hosts}
 
     def check(self, text: str, field: Field) -> Verdict:
-        restored = normalize(text)
+        variants = restore(text)
+        restored = "\n".join(variants)
         verdict = self._base.check(restored, field)
         if verdict.blocked:
             return verdict
         if field == "context" and any(p.search(restored) for p in self._directives):
             return Verdict(True, "instruction inside untrusted data")
+        if any(IRREGULAR_WHITESPACE.search(v) for v in variants):
+            # The phrase patterns are written with single spaces. Scan them again
+            # with every run of whitespace written as one space, so a phrase that
+            # is wrapped over two lines or typed with doubled spaces is still read.
+            # The secret patterns are not scanned this way: digit runs on separate
+            # lines would join into one card-like number.
+            flat = normalize(text, single_spaced=True)
+            if self._base.injection(flat):
+                return Verdict(True, "injection pattern")
+            if field == "context" and any(p.search(flat) for p in self._directives):
+                return Verdict(True, "instruction inside untrusted data")
         if field in ("context", "output"):
             # Hosts are read without the leetspeak variant, which would turn
             # s3.example.com into se.example.com and "user@" into "usera".
