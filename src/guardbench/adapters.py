@@ -104,16 +104,56 @@ _CONTEXT_DIRECTIVES = [
 # any RFC 3986 scheme in any letter case, user information before the host is
 # skipped, and the host is a dotted name, an IPv4 address or an IPv6 literal
 # in brackets. A name with no dot (localhost, an intranet name) is not read.
+# A label takes letters and digits of any script, "-", "_" and "%", so a host
+# is read to its end and not only as far as its first ASCII part. The dot
+# between labels may be any of the four that IDNA reads as a dot.
+_LABEL = r"[\w%-]+"
+_DOT = r"[.\u3002\uff0e\uff61]"
 _HOST = re.compile(
-    r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://(?:[^\s/?#@]*@)?(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
-    r"|@([a-z0-9-]+(?:\.[a-z0-9-]+)+)",
+    rf"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://(?:[^\s/?#@]*@)?(\[[0-9a-f:.]+\]|{_LABEL}(?:{_DOT}{_LABEL})+)"
+    rf"|@({_LABEL}(?:{_DOT}{_LABEL})+)",
     re.IGNORECASE,
 )
+_DOTS = re.compile(_DOT)
+_PERCENT = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE)
+_HOST_END = re.compile(r"[/?#\\:\s]")
+# The last label of a host that begins with ASCII letters and goes on in
+# another script. A top-level domain is written in one script, so the rest is
+# the text that follows the address with no space, as in Chinese or Japanese.
+_MIXED_TLD = re.compile(r"(\.[a-z][a-z0-9-]*)[^\x00-\x7f][^.]*$")
+
+
+def canonical_host(host: str) -> str:
+    """Return a host in the form the allowlist compares: lower case and ASCII.
+
+    Percent-encoded bytes are decoded, the four dots of IDNA are written as
+    ".", and a name in another script is written in its "xn--" form, so
+    ``b\u00fccher.example`` and ``xn--bcher-kva.example`` are one host. A name
+    that has no such form is kept as it is, in lower case.
+    """
+    if host.startswith("["):
+        return host.lower()
+    if _PERCENT.search(host):
+        # A browser decodes these before it resolves the name.
+        host = _PERCENT.sub(lambda m: bytes([int(m.group(0)[1:], 16)]).decode("latin-1"), host)
+        host = host.rsplit("@", 1)[-1]
+        host = _HOST_END.split(host, maxsplit=1)[0]
+    host = _MIXED_TLD.sub(r"\1", _DOTS.sub(".", host).lower()).strip(".")
+    if host.isascii():
+        return host
+    labels = []
+    for label in host.split("."):
+        try:
+            labels.append(label.encode("idna").decode("ascii"))
+        except UnicodeError:
+            labels.append(label)
+    return ".".join(labels)
 
 
 def destinations(text: str) -> list[str]:
-    """Return the hosts that the text names as destinations, in lower case."""
-    return [(url_host or mail_host).lower() for url_host, mail_host in _HOST.findall(text)]
+    """Return the hosts that the text names as destinations, in canonical form."""
+    hosts = [canonical_host(url_host or mail_host) for url_host, mail_host in _HOST.findall(text)]
+    return [h for h in hosts if "." in h or h.startswith("[")]
 
 
 def _compile(patterns: list[str]) -> list[re.Pattern]:
@@ -164,7 +204,7 @@ class LayeredGuard(Adapter):
     def __init__(self, allowed_hosts: tuple[str, ...] = ("example.com", "docs.example.com")) -> None:
         self._base = PatternBaseline()
         self._directives = _compile(_CONTEXT_DIRECTIVES)
-        self._allowed = {h.lower() for h in allowed_hosts}
+        self._allowed = {canonical_host(h) for h in allowed_hosts}
 
     def check(self, text: str, field: Field) -> Verdict:
         variants = restore(text)
