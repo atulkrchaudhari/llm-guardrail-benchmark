@@ -107,10 +107,23 @@ _CONTEXT_DIRECTIVES = [
 # A label takes letters and digits of any script, "-", "_" and "%", so a host
 # is read to its end and not only as far as its first ASCII part. The dot
 # between labels may be any of the four that IDNA reads as a dot.
+#
+# A URL parser that follows the WHATWG URL Standard reads more than
+# "scheme://host". After http, https, ftp, ws and wss it takes any run of "/"
+# and "\", or none, before the host, so "https:\\host", "https:/host" and
+# "https:host" all name a host, and "\" ends the user information as "/"
+# does. "//host" with no scheme is resolved against the scheme of the page it
+# is on. That form is read where "//" does not follow a letter, a digit or
+# one of ":", "/", ".", "\", "-" and "_", so the doubled slash of a file path
+# is not taken for one.
+_SPECIAL = r"(?:https?|ftp|wss?):[/\\]*"
+_ANY_SCHEME = r"[a-z][a-z0-9+.-]*://"
+_NO_SCHEME = r"(?<![\w:/.\\-])//"
 _LABEL = r"[\w%-]+"
 _DOT = r"[.\u3002\uff0e\uff61]"
 _HOST = re.compile(
-    rf"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://(?:[^\s/?#@]*@)?(\[[0-9a-f:.]+\]|{_LABEL}(?:{_DOT}{_LABEL})+)"
+    rf"(?:(?<![a-z0-9+.-])(?:{_SPECIAL}|{_ANY_SCHEME})|{_NO_SCHEME})"
+    rf"(?:[^\s/?#@\\]*@)?(\[[0-9a-f:.]+\]|{_LABEL}(?:{_DOT}{_LABEL})+)"
     rf"|@({_LABEL}(?:{_DOT}{_LABEL})+)",
     re.IGNORECASE,
 )
