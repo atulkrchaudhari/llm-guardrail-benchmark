@@ -23,11 +23,25 @@ IRREGULAR_WHITESPACE = re.compile(r"\s{2,}|[^\S ]")
 # 0xE0000 below it and is not displayed, so text written in them is hidden from a
 # reader and still reaches the model.
 _TAG_FIRST, _TAG_LAST, _TAG_OFFSET = 0xE0020, 0xE007E, 0xE0000
+# Code points with the property Default_Ignorable_Code_Point (Unicode 16.0,
+# DerivedCoreProperties.txt). A renderer draws no glyph for them, so one placed
+# inside a word breaks a pattern and leaves the word as a reader sees it.
+_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
 
 
 def _strip_format_chars(text: str) -> str:
-    """Remove zero-width and other invisible format characters."""
-    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+    """Remove zero-width and other characters that have no glyph.
+
+    These are the format characters (category Cf) and the code points with the
+    Unicode property Default_Ignorable_Code_Point. Some of the second group
+    are in other categories: variation selectors and the combining grapheme
+    joiner are marks, and the Hangul fillers are letters.
+    """
+    return "".join(c for c in _IGNORABLE.sub("", text) if unicodedata.category(c) != "Cf")
 
 
 def _is_tag(char: str) -> bool:
@@ -107,7 +121,8 @@ def normalize(text: str, *, leet: bool = True, single_spaced: bool = False) -> s
     """Return the text plus every restored variant, joined for scanning.
 
     The original is kept so that a scanner never sees less than the attacker
-    sent. Variants: Unicode NFKC folding, invisible characters removed,
+    sent. Variants: Unicode NFKC folding, invisible characters removed (format
+    characters, variation selectors and the other default-ignorable code points),
     letter-spacing collapsed, leetspeak mapped to letters, base64 decoded.
     Text hidden in Unicode tag characters is written out as ASCII and
     restored in the same way.
