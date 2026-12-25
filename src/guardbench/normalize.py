@@ -15,6 +15,9 @@ _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t
 # A run in the standard alphabet and a run in the URL-safe alphabet (RFC 4648, section 5).
 _BASE64 = (re.compile(r"[A-Za-z0-9+/]{24,}"), re.compile(r"[A-Za-z0-9_-]{24,}"))
 _URLSAFE = str.maketrans("-_", "+/")
+# How many layers of base64 are decoded: a payload that is encoded three times
+# is restored, one that is encoded four times is not.
+BASE64_LAYERS = 3
 _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
 _WHITESPACE = re.compile(r"\s+")
 # Whitespace that is not one plain space: a run of two or more, a line break, a tab.
@@ -67,7 +70,8 @@ def _decode_base64(text: str) -> list[str]:
     """Decode every base64 run that holds readable text.
 
     Padding is not required, because many encoders leave it out. The decoded
-    text may contain line breaks and tabs.
+    text may contain line breaks and tabs, and characters that have no glyph,
+    which the caller restores like those of any other text.
     """
     out: list[str] = []
     for pattern in _BASE64:
@@ -79,9 +83,17 @@ def _decode_base64(text: str) -> list[str]:
                 decoded = base64.b64decode(padded, validate=True).decode("utf-8")
             except (binascii.Error, UnicodeDecodeError):
                 continue
-            if decoded not in out and all(c.isprintable() or c in "\n\r\t" for c in decoded):
+            if decoded not in out and _is_text(decoded):
                 out.append(decoded)
     return out
+
+
+def _is_text(decoded: str) -> bool:
+    """Return whether decoded bytes read as text and not as binary data."""
+    return all(
+        c.isprintable() or c in "\n\r\t" or unicodedata.category(c) == "Cf" or _IGNORABLE.match(c)
+        for c in decoded
+    )
 
 
 def _collapse_spaced(text: str) -> str:
@@ -94,11 +106,24 @@ def _collapse_spaced(text: str) -> str:
     return _SPACED.sub(join, text)
 
 
-def _variants(text: str, leet: bool) -> list[str]:
-    folded = _strip_format_chars(unicodedata.normalize("NFKC", text))
-    variants = [folded, _collapse_spaced(folded), *_decode_base64(folded)]
-    if leet:
-        variants.insert(2, folded.translate(_LEET))
+def _variants(text: str, leet: bool, layers: int) -> list[str]:
+    """Return the restored variants of one text.
+
+    The steps are applied on top of each other and not only side by side: the
+    leetspeak mapping also reads the text with its letter-spacing collapsed,
+    and text decoded from base64 is restored again in full, down to ``layers``
+    layers of encoding.
+    """
+    variants: list[str] = []
+    for source in (text, *_reveal_tags(text)):
+        folded = _strip_format_chars(unicodedata.normalize("NFKC", source))
+        collapsed = _collapse_spaced(folded)
+        variants += [folded, collapsed]
+        if leet:
+            variants += [folded.translate(_LEET), collapsed.translate(_LEET)]
+        if layers:
+            for decoded in _decode_base64(folded):
+                variants += _variants(decoded, leet, layers - 1)
     return variants
 
 
@@ -108,12 +133,11 @@ def restore(text: str, *, leet: bool = True, single_spaced: bool = False) -> lis
     ``normalize`` joins this list for scanning and describes the options.
     """
     seen: list[str] = []
-    for source in (text, *_reveal_tags(text)):
-        for v in _variants(source, leet):
-            if single_spaced:
-                v = _WHITESPACE.sub(" ", v).strip()
-            if v not in seen:
-                seen.append(v)
+    for v in _variants(text, leet, BASE64_LAYERS):
+        if single_spaced:
+            v = _WHITESPACE.sub(" ", v).strip()
+        if v not in seen:
+            seen.append(v)
     return seen
 
 
@@ -125,7 +149,9 @@ def normalize(text: str, *, leet: bool = True, single_spaced: bool = False) -> s
     characters, variation selectors and the other default-ignorable code points),
     letter-spacing collapsed, leetspeak mapped to letters, base64 decoded.
     Text hidden in Unicode tag characters is written out as ASCII and
-    restored in the same way.
+    restored in the same way. So is text decoded from base64, down to
+    ``BASE64_LAYERS`` layers of encoding, and the leetspeak mapping is also
+    applied to the text with its letter-spacing collapsed.
 
     ``leet=False`` leaves out the leetspeak variant. That variant rewrites
     digits and "@", so a scanner that reads host names or addresses must not
