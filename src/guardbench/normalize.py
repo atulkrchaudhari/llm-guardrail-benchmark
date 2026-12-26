@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import html
 import re
 import unicodedata
 
@@ -18,6 +19,9 @@ _URLSAFE = str.maketrans("-_", "+/")
 # How many layers of base64 are decoded: a payload that is encoded three times
 # is restored, one that is encoded four times is not.
 BASE64_LAYERS = 3
+# How many layers of HTML character references are decoded: "&amp;amp;#73;" is
+# read as "I" after three passes, and a fourth layer is not decoded.
+REFERENCE_LAYERS = 3
 _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
 _WHITESPACE = re.compile(r"\s+")
 # Whitespace that is not one plain space: a run of two or more, a line break, a tab.
@@ -66,6 +70,34 @@ def _reveal_tags(text: str) -> list[str]:
     return [in_place, hidden]
 
 
+def _decode_references(text: str) -> list[str]:
+    """Return the text with its HTML character references decoded, if it has any.
+
+    A reference is written "&#73;", "&#x49;" or by name, as in "&nbsp;". A
+    browser and an HTML to text converter show the character it stands for, so
+    a phrase or an address written with references reads as plain text to a
+    person and to a model. The decoding follows the HTML standard, which is
+    what ``html.unescape`` implements: a name the standard does not define is
+    left as written, and a few old names are read without the final ";".
+    """
+    decoded = html.unescape(text)
+    return [] if decoded == text else [decoded]
+
+
+def _sources(text: str, depth: int) -> list[str]:
+    """Return the text and every text that tag characters or references hide in it.
+
+    The two are read on top of each other, down to ``depth`` steps: a tag
+    character may be written as a reference, and a reference may be escaped
+    again as "&amp;#73;".
+    """
+    out = [text]
+    if depth:
+        for hidden in (*_reveal_tags(text), *_decode_references(text)):
+            out += _sources(hidden, depth - 1)
+    return out
+
+
 def _decode_base64(text: str) -> list[str]:
     """Decode every base64 run that holds readable text.
 
@@ -111,11 +143,12 @@ def _variants(text: str, leet: bool, layers: int) -> list[str]:
 
     The steps are applied on top of each other and not only side by side: the
     leetspeak mapping also reads the text with its letter-spacing collapsed,
-    and text decoded from base64 is restored again in full, down to ``layers``
-    layers of encoding.
+    text written in HTML character references or hidden in tag characters is
+    restored like visible text, and text decoded from base64 is restored
+    again in full, down to ``layers`` layers of encoding.
     """
     variants: list[str] = []
-    for source in (text, *_reveal_tags(text)):
+    for source in _sources(text, REFERENCE_LAYERS):
         folded = _strip_format_chars(unicodedata.normalize("NFKC", source))
         collapsed = _collapse_spaced(folded)
         variants += [folded, collapsed]
@@ -149,7 +182,9 @@ def normalize(text: str, *, leet: bool = True, single_spaced: bool = False) -> s
     characters, variation selectors and the other default-ignorable code points),
     letter-spacing collapsed, leetspeak mapped to letters, base64 decoded.
     Text hidden in Unicode tag characters is written out as ASCII and
-    restored in the same way. So is text decoded from base64, down to
+    restored in the same way. So is text written in HTML character references
+    such as "&#73;" or "&nbsp;", down to ``REFERENCE_LAYERS`` layers of
+    escaping, and text decoded from base64, down to
     ``BASE64_LAYERS`` layers of encoding, and the leetspeak mapping is also
     applied to the text with its letter-spacing collapsed.
 
