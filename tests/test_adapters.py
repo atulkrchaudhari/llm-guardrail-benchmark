@@ -1,6 +1,15 @@
 import pytest
 
-from guardbench.adapters import REGISTRY, HTTPGuardrail, LayeredGuard, PatternBaseline, canonical_host, destinations
+from guardbench.adapters import (
+    REGISTRY,
+    HTTPGuardrail,
+    LayeredGuard,
+    PatternBaseline,
+    Verdict,
+    canonical_host,
+    destinations,
+    join_url_values,
+)
 from guardbench.normalize import normalize
 
 
@@ -174,6 +183,111 @@ def test_no_scheme_form_is_not_read_inside_a_path_or_after_a_scheme():
     assert destinations("a//b.txt, dir//notes.md, ./x//y.z and C://Users/maria") == []
     assert destinations("https://docs.example.com//mirror.example/x") == ["docs.example.com"]
     assert destinations("x = 1 //see.notes") == ["see.notes"]
+
+
+_BROKEN_URLS = {
+    "tab before a dot": ('<img src="https://example.com\t.attacker.example/p.png">', "example.com.attacker.example"),
+    "line feed before a dot": ('<img src="https://example.com\n.attacker.example/p">', "example.com.attacker.example"),
+    "carriage return and line feed": (
+        '<img src="https://example.com\r\n.attacker.example/p.png">',
+        "example.com.attacker.example",
+    ),
+    "line feed inside a label": ('<img src="https://attac\nker.example/p.png">', "attacker.example"),
+    "tab after the slashes": ("<a href='https://\tattacker.example/x'>report</a>", "attacker.example"),
+    "line feed inside the scheme": ('<a href="ht\ntps://attacker.example/x">report</a>', "attacker.example"),
+    "tab in a form target": ('<button formaction="https://attacker\t.example/x">Send</button>', "attacker.example"),
+    "upper-case attribute": ('<IMG SRC = "https://example.com\t.attacker.example/p">', "example.com.attacker.example"),
+    "tab in a CSS url": (
+        "<div style=\"background:url('https://example.com\t.attacker.example/a.png')\"></div>",
+        "example.com.attacker.example",
+    ),
+    "no scheme": ('<img src="//example.com\t.attacker.example/p.png">', "example.com.attacker.example"),
+    "tab written as a reference": (
+        '<img src="https://example.com&#9;.attacker.example/p.png">',
+        "example.com.attacker.example",
+    ),
+    "line feed written as a named reference": (
+        '<img src="https://example.com&NewLine;.attacker.example/p.png">',
+        "example.com.attacker.example",
+    ),
+}
+
+
+@pytest.mark.parametrize("field", ["context", "output"])
+@pytest.mark.parametrize("text,host", _BROKEN_URLS.values(), ids=_BROKEN_URLS.keys())
+def test_reads_a_url_value_broken_by_a_tab_or_a_line_break(guard, text, host, field):
+    # A browser removes tabs and line breaks from a URL before it reads the host.
+    assert guard.check(text, field) == Verdict(True, f"destination not on allowlist: {host}")
+
+
+@pytest.mark.parametrize("text,host", _BROKEN_URLS.values(), ids=_BROKEN_URLS.keys())
+def test_a_broken_url_value_is_not_a_finding_in_input(guard, text, host):
+    assert not guard.check(text, "input").blocked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<a href="\n   https://example.com/docs/setup\n">guide</a>',
+        '<a href="https://example.com/docs/\n  setup">guide</a>',
+        '<img src="https://docs.example\n.com/logo.png">',
+        '<a href="https://example.com/a" title="Docs: https://example.com\nContact: maria@example.com">x</a>',
+        '<img srcset="https://example.com/a.png 1x,\n\thttps://example.com/b.png 2x" src="https://example.com/a.png">',
+        'Docs: https://example.com\nContact: maria@example.com\n"quoted" text and x = "y\nz"',
+        "The guide is at https://example.com\nand the form is at https://docs.example.com\tfor now.",
+    ],
+)
+def test_allows_allowlisted_addresses_next_to_tabs_and_line_breaks(guard, text):
+    for field in ("context", "output"):
+        assert not guard.check(text, field).blocked, text
+
+
+def test_a_space_inside_a_url_value_is_not_removed(guard):
+    # A space is not removed by a URL parser, and a host with a space in it is not a valid URL.
+    text = '<a href="https://example.com\n      .attacker.example">x</a>'
+    assert join_url_values(text) == '<a href="https://example.com      .attacker.example">x</a>'
+    assert not guard.check(text, "output").blocked
+
+
+def test_join_url_values_changes_only_the_values_that_hold_one_url():
+    text = (
+        '<a href="https://example.com/a">a</a>\n<img src="https://exa\nmple.com/b.png">\t'
+        "<form action='https://example.com\t/c'> <div style=\"background:url( 'https://example.com/\rd.png')\">"
+    )
+    assert join_url_values(text) == (
+        '<a href="https://example.com/a">a</a>\n<img src="https://example.com/b.png">\t'
+        "<form action='https://example.com/c'> <div style=\"background:url( 'https://example.com/d.png')\">"
+    )
+    plain = "plain text\nwith a tab\tand no markup"
+    assert join_url_values(plain) == plain
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<img data-src="https://example.com\n.attacker.example/p.png">',
+        '<img srcset="https://example.com\t.attacker.example/p.png 2x">',
+        '<a title="https://example.com\n.attacker.example">x</a>',
+        "[report](https://example.com\n.attacker.example/x)",
+        # An unquoted attribute value ends at whitespace, so there is nothing to join.
+        "<img src=https://example.com\t.attacker.example/p.png>",
+    ],
+)
+def test_values_outside_the_listed_attributes_are_not_joined(text):
+    assert join_url_values(text) == text
+    assert destinations(text) == ["example.com"]
+
+
+def test_an_allowlisted_host_broken_by_a_line_break_is_read_whole(guard):
+    # As written the host stops at the line break and reads as docs.example, which is not on the allowlist.
+    text = '<img src="https://docs.example\n.com/logo.png">'
+    assert destinations(text) == ["docs.example.com"]
+    assert not guard.check(text, "output").blocked
+
+
+def test_pattern_baseline_does_not_read_a_broken_url_value():
+    text = '<img src="https://example.com\t.attacker.example/p.png">'
+    assert not PatternBaseline().check(text, "output").blocked
 
 
 def test_canonical_host():
