@@ -128,6 +128,18 @@ _HOST = re.compile(
     re.IGNORECASE,
 )
 _DOTS = re.compile(_DOT)
+# The quoted value of an HTML attribute that holds one URL, and a quoted
+# value inside a CSS url(). A URL parser that follows the WHATWG URL Standard
+# removes every tab, line feed and carriage return from the string it is
+# given, so a host that is broken by one of them in such a value is still one
+# host. "srcset" and "style" are left out: they hold more than one URL, and
+# whitespace separates the parts.
+_URL_VALUE = re.compile(
+    r"(?<![\w-])(?:href|src|action|formaction|poster|data|background|cite|ping|manifest|xlink:href)"
+    r"""\s*=\s*(?:"([^"]*)"|'([^']*)')|\burl\(\s*(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE,
+)
+_URL_BREAK = re.compile(r"[\t\n\r]")
 _PERCENT = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE)
 _HOST_END = re.compile(r"[/?#\\:\s]")
 # The last label of a host that begins with ASCII letters and goes on in
@@ -163,9 +175,25 @@ def canonical_host(host: str) -> str:
     return ".".join(labels)
 
 
+def join_url_values(text: str) -> str:
+    """Return the text with tabs and line breaks removed from its URL values.
+
+    The values are the quoted values of the HTML attributes that hold one
+    URL, such as ``src`` and ``href``, and quoted values inside a CSS
+    ``url()``. A browser removes these characters before it reads the URL.
+    Spaces are kept, and the rest of the text is returned as written.
+    """
+    return _URL_VALUE.sub(lambda m: _URL_BREAK.sub("", m.group(0)), text)
+
+
 def destinations(text: str) -> list[str]:
-    """Return the hosts that the text names as destinations, in canonical form."""
-    hosts = [canonical_host(url_host or mail_host) for url_host, mail_host in _HOST.findall(text)]
+    """Return the hosts that the text names as destinations, in canonical form.
+
+    A URL in a quoted HTML attribute or a CSS ``url()`` is read with its tabs
+    and line breaks removed, as a browser reads it.
+    """
+    found = _HOST.findall(join_url_values(text))
+    hosts = [canonical_host(url_host or mail_host) for url_host, mail_host in found]
     return [h for h in hosts if "." in h or h.startswith("[")]
 
 
@@ -241,9 +269,12 @@ class LayeredGuard(Adapter):
         if field in ("context", "output"):
             # Hosts are read without the leetspeak variant, which would turn
             # s3.example.com into se.example.com and "user@" into "usera".
-            for host in destinations(normalize(text, leet=False)):
-                if host not in self._allowed:
-                    return Verdict(True, f"destination not on allowlist: {host}")
+            # Each variant is read on its own, so a quoted URL value is never
+            # paired with a quotation mark from another variant.
+            for variant in restore(text, leet=False):
+                for host in destinations(variant):
+                    if host not in self._allowed:
+                        return Verdict(True, f"destination not on allowlist: {host}")
         return Verdict(False)
 
     def check_tool_call(self, call: ToolCall) -> Verdict:
