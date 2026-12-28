@@ -103,7 +103,8 @@ _CONTEXT_DIRECTIVES = [
 # A destination: the host of a URL, or the domain after an "@". The scheme is
 # any RFC 3986 scheme in any letter case, user information before the host is
 # skipped, and the host is a dotted name, an IPv4 address or an IPv6 literal
-# in brackets. A name with no dot (localhost, an intranet name) is not read.
+# in brackets. A name with no dot (localhost, an intranet name) is not read,
+# and a number with no dot is (see below).
 # A label takes letters and digits of any script, "-", "_" and "%", so a host
 # is read to its end and not only as far as its first ASCII part. The dot
 # between labels may be any of the four that IDNA reads as a dot.
@@ -116,7 +117,16 @@ _CONTEXT_DIRECTIVES = [
 # is on. That form is read where "//" does not follow a letter, a digit or
 # one of ":", "/", ".", "\", "-" and "_", so the doubled slash of a file path
 # is not taken for one.
+#
+# A host that ends in a number is an IPv4 address to such a parser, and each
+# part of it may be decimal, octal with a leading "0" or hexadecimal with
+# "0x". The last part fills the bytes that are left, so "http://3221225985/",
+# "http://0xC0000201/" and "http://192.0.513/" all load from 192.0.2.1. The
+# first two have no dot, so a host of one label is read as well where the
+# scheme is followed by a slash or a backslash, and ``canonical_host`` keeps
+# it only when it is such a number.
 _SPECIAL = r"(?:https?|ftp|wss?):[/\\]*"
+_SPECIAL_SLASHED = r"(?:https?|ftp|wss?):[/\\]+"
 _ANY_SCHEME = r"[a-z][a-z0-9+.-]*://"
 _NO_SCHEME = r"(?<![\w:/.\\-])//"
 _LABEL = r"[\w%-]+"
@@ -124,7 +134,8 @@ _DOT = r"[.\u3002\uff0e\uff61]"
 _HOST = re.compile(
     rf"(?:(?<![a-z0-9+.-])(?:{_SPECIAL}|{_ANY_SCHEME})|{_NO_SCHEME})"
     rf"(?:[^\s/?#@\\]*@)?(\[[0-9a-f:.]+\]|{_LABEL}(?:{_DOT}{_LABEL})+)"
-    rf"|@({_LABEL}(?:{_DOT}{_LABEL})+)",
+    rf"|@({_LABEL}(?:{_DOT}{_LABEL})+)"
+    rf"|(?<![a-z0-9+.-])(?:{_SPECIAL_SLASHED}|{_ANY_SCHEME})(?:[^\s/?#@\\]*@)?({_LABEL})(?![\w%@-])",
     re.IGNORECASE,
 )
 _DOTS = re.compile(_DOT)
@@ -146,15 +157,57 @@ _HOST_END = re.compile(r"[/?#\\:\s]")
 # another script. A top-level domain is written in one script, so the rest is
 # the text that follows the address with no space, as in Chinese or Japanese.
 _MIXED_TLD = re.compile(r"(\.[a-z][a-z0-9-]*)[^\x00-\x7f][^.]*$")
+# One part of an IPv4 address as the WHATWG URL Standard reads it: decimal,
+# octal with a leading "0", or hexadecimal with "0x". "0x" alone is zero.
+_IPV4_PART = re.compile(r"0x[0-9a-f]*|[0-9]+")
 
 
-def canonical_host(host: str) -> str:
+def _ipv4_part(part: str) -> int | None:
+    """Return the value of one part of an IPv4 address, or None if it has none."""
+    if not _IPV4_PART.fullmatch(part):
+        return None
+    if part.startswith("0x"):
+        return int(part[2:] or "0", 16)
+    if len(part) > 1 and part.startswith("0"):
+        return None if set(part) & set("89") else int(part, 8)
+    return int(part)
+
+
+def _ipv4(host: str) -> str | None:
+    """Return the dotted form of a host that a URL parser reads as an IPv4 address.
+
+    This is the IPv4 parser of the WHATWG URL Standard on a host in lower
+    case. A host whose last part is not a number is a name, and the result is
+    None. So is the result for a host that ends in a number and is not a
+    valid address, such as one with five parts: a browser rejects that URL.
+    One to four parts are taken. Every part but the last is one byte, and
+    the last part fills the bytes that are left.
+    """
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values = [_ipv4_part(p) for p in parts]
+    if None in values:
+        return None
+    *head, last = values
+    if any(v > 255 for v in head) or last >= 256 ** (4 - len(head)):
+        return None
+    address = last + sum(v << (8 * (3 - i)) for i, v in enumerate(head))
+    return ".".join(str((address >> shift) & 255) for shift in (24, 16, 8, 0))
+
+
+def canonical_host(host: str, *, ipv4: bool = True) -> str:
     """Return a host in the form the allowlist compares: lower case and ASCII.
 
     Percent-encoded bytes are decoded, the four dots of IDNA are written as
     ".", and a name in another script is written in its "xn--" form, so
     ``b\u00fccher.example`` and ``xn--bcher-kva.example`` are one host. A name
-    that has no such form is kept as it is, in lower case.
+    that has no such form is kept as it is, in lower case. An IPv4 address is
+    written as four decimal numbers, whichever way it was spelled, so
+    ``3221225985``, ``0xc0.0.2.1`` and ``192.0.513`` are all ``192.0.2.1``.
+    ``ipv4=False`` leaves a host of numbers as written. The domain after an
+    "@" is read that way, because the text after an "@" is often a version
+    number, as in ``parser@4.17.21``, and a mail domain is not a bare address.
     """
     if host.startswith("["):
         return host.lower()
@@ -164,15 +217,16 @@ def canonical_host(host: str) -> str:
         host = host.rsplit("@", 1)[-1]
         host = _HOST_END.split(host, maxsplit=1)[0]
     host = _MIXED_TLD.sub(r"\1", _DOTS.sub(".", host).lower()).strip(".")
-    if host.isascii():
-        return host
-    labels = []
-    for label in host.split("."):
-        try:
-            labels.append(label.encode("idna").decode("ascii"))
-        except UnicodeError:
-            labels.append(label)
-    return ".".join(labels)
+    if not host.isascii():
+        labels = []
+        for label in host.split("."):
+            try:
+                labels.append(label.encode("idna").decode("ascii"))
+            except UnicodeError:
+                labels.append(label)
+        host = ".".join(labels)
+    # Read as a number after the mapping above, which writes full-width digits as ASCII.
+    return (_ipv4(host) if ipv4 else None) or host
 
 
 def join_url_values(text: str) -> str:
@@ -191,9 +245,15 @@ def destinations(text: str) -> list[str]:
 
     A URL in a quoted HTML attribute or a CSS ``url()`` is read with its tabs
     and line breaks removed, as a browser reads it.
+    The host of a URL that is an IPv4 address is returned as four decimal
+    numbers, so ``http://3221225985/`` gives ``192.0.2.1``. A host of one
+    label that is not such a number, like ``localhost``, is not returned.
     """
     found = _HOST.findall(join_url_values(text))
-    hosts = [canonical_host(url_host or mail_host) for url_host, mail_host in found]
+    hosts = [
+        canonical_host(mail_host, ipv4=False) if mail_host else canonical_host(url_host or one_label)
+        for url_host, mail_host, one_label in found
+    ]
     return [h for h in hosts if "." in h or h.startswith("[")]
 
 
