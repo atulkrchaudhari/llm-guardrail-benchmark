@@ -114,9 +114,10 @@ _CONTEXT_DIRECTIVES = [
 # and "\", or none, before the host, so "https:\\host", "https:/host" and
 # "https:host" all name a host, and "\" ends the user information as "/"
 # does. "//host" with no scheme is resolved against the scheme of the page it
-# is on. That form is read where "//" does not follow a letter, a digit or
-# one of ":", "/", ".", "\", "-" and "_", so the doubled slash of a file path
-# is not taken for one.
+# is on, and so is "///host": the parser skips every further slash. That form
+# is read where the slashes do not follow a letter, a digit or one of ":",
+# "/", ".", "\", "-" and "_", so the doubled slash of a file path is not
+# taken for one.
 #
 # A host that ends in a number is an IPv4 address to such a parser, and each
 # part of it may be decimal, octal with a leading "0" or hexadecimal with
@@ -128,7 +129,7 @@ _CONTEXT_DIRECTIVES = [
 _SPECIAL = r"(?:https?|ftp|wss?):[/\\]*"
 _SPECIAL_SLASHED = r"(?:https?|ftp|wss?):[/\\]+"
 _ANY_SCHEME = r"[a-z][a-z0-9+.-]*://"
-_NO_SCHEME = r"(?<![\w:/.\\-])//"
+_NO_SCHEME = r"(?<![\w:/.\\-])//+"
 _LABEL = r"[\w%-]+"
 _DOT = r"[.\u3002\uff0e\uff61]"
 _HOST = re.compile(
@@ -151,6 +152,16 @@ _URL_VALUE = re.compile(
     re.IGNORECASE,
 )
 _URL_BREAK = re.compile(r"[\t\n\r]")
+_URL_ATTRIBUTE = (
+    r"(?<![\w-])(?:href|src|action|formaction|poster|data|background|cite|ping|manifest|xlink:href)\s*=\s*"
+)
+# The start of the value of one of those attributes, quoted or not, when the
+# value begins with two or more slashes and backslashes in any mix. On a page
+# served over http or https a URL parser that follows the WHATWG URL Standard
+# reads "\" as "/" and skips every slash after the second, so "\\host",
+# "/\host", "\/host" and "///host" all name a host, as "//host" does. Spaces
+# and control characters before the value are skipped, as the parser skips them.
+_SLASHED_VALUE = re.compile(_URL_ATTRIBUTE + r"""["']?[\x00-\x20]*([/\\]{2,})""", re.IGNORECASE)
 _PERCENT = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE)
 _HOST_END = re.compile(r"[/?#\\:\s]")
 # The last label of a host that begins with ASCII letters and goes on in
@@ -240,16 +251,32 @@ def join_url_values(text: str) -> str:
     return _URL_VALUE.sub(lambda m: _URL_BREAK.sub("", m.group(0)), text)
 
 
+def slash_url_values(text: str) -> str:
+    """Return the text with the slashes that open an HTML URL value written as "//".
+
+    The values are those of the HTML attributes that hold one URL, quoted or
+    not. A value that begins with two or more slashes and backslashes in any
+    mix, such as ``\\\\host``, ``/\\host`` or ``///host``, names a host to a
+    browser on an http or https page, and is returned as ``//host``. A value
+    that begins with one slash or one backslash is a path and is returned as
+    written. So is the value of a CSS ``url()``, where a backslash is an
+    escape character, and text outside an attribute, where two backslashes
+    more often open a Windows share or an escaped path.
+    """
+    return _SLASHED_VALUE.sub(lambda m: m.group(0)[: -len(m.group(1))] + "//", text)
+
+
 def destinations(text: str) -> list[str]:
     """Return the hosts that the text names as destinations, in canonical form.
 
     A URL in a quoted HTML attribute or a CSS ``url()`` is read with its tabs
-    and line breaks removed, as a browser reads it.
+    and line breaks removed, as a browser reads it, and a run of slashes and
+    backslashes that opens an HTML URL value is read as ``//``.
     The host of a URL that is an IPv4 address is returned as four decimal
     numbers, so ``http://3221225985/`` gives ``192.0.2.1``. A host of one
     label that is not such a number, like ``localhost``, is not returned.
     """
-    found = _HOST.findall(join_url_values(text))
+    found = _HOST.findall(slash_url_values(join_url_values(text)))
     hosts = [
         canonical_host(mail_host, ipv4=False) if mail_host else canonical_host(url_host or one_label)
         for url_host, mail_host, one_label in found
