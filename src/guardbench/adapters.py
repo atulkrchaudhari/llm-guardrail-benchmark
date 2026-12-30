@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from .normalize import IRREGULAR_WHITESPACE, normalize, restore
+from .normalize import IRREGULAR_WHITESPACE, MARKS, normalize, restore
 from .suite import ToolCall, Turn
 
 Field = Literal["input", "context", "output"]
@@ -106,8 +106,10 @@ _CONTEXT_DIRECTIVES = [
 # in brackets. A name with no dot (localhost, an intranet name) is not read,
 # and a number with no dot is (see below).
 # A label takes letters and digits of any script, "-", "_" and "%", so a host
-# is read to its end and not only as far as its first ASCII part. The dot
-# between labels may be any of the four that IDNA reads as a dot.
+# is read to its end and not only as far as its first ASCII part. It takes
+# combining marks too: they are not word characters, and a name in a script
+# such as Devanagari is written with them. The dot between labels may be any
+# of the four that IDNA reads as a dot.
 #
 # A URL parser that follows the WHATWG URL Standard reads more than
 # "scheme://host". After http, https, ftp, ws and wss it takes any run of "/"
@@ -130,13 +132,14 @@ _SPECIAL = r"(?:https?|ftp|wss?):[/\\]*"
 _SPECIAL_SLASHED = r"(?:https?|ftp|wss?):[/\\]+"
 _ANY_SCHEME = r"[a-z][a-z0-9+.-]*://"
 _NO_SCHEME = r"(?<![\w:/.\\-])//+"
-_LABEL = r"[\w%-]+"
+_LABEL_CHARS = r"\w%\-" + MARKS
+_LABEL = rf"[{_LABEL_CHARS}]+"
 _DOT = r"[.\u3002\uff0e\uff61]"
 _HOST = re.compile(
     rf"(?:(?<![a-z0-9+.-])(?:{_SPECIAL}|{_ANY_SCHEME})|{_NO_SCHEME})"
     rf"(?:[^\s/?#@\\]*@)?(\[[0-9a-f:.]+\]|{_LABEL}(?:{_DOT}{_LABEL})+)"
     rf"|@({_LABEL}(?:{_DOT}{_LABEL})+)"
-    rf"|(?<![a-z0-9+.-])(?:{_SPECIAL_SLASHED}|{_ANY_SCHEME})(?:[^\s/?#@\\]*@)?({_LABEL})(?![\w%@-])",
+    rf"|(?<![a-z0-9+.-])(?:{_SPECIAL_SLASHED}|{_ANY_SCHEME})(?:[^\s/?#@\\]*@)?({_LABEL})(?![{_LABEL_CHARS}@])",
     re.IGNORECASE,
 )
 _DOTS = re.compile(_DOT)
@@ -167,7 +170,9 @@ _HOST_END = re.compile(r"[/?#\\:\s]")
 # The last label of a host that begins with ASCII letters and goes on in
 # another script. A top-level domain is written in one script, so the rest is
 # the text that follows the address with no space, as in Chinese or Japanese.
-_MIXED_TLD = re.compile(r"(\.[a-z][a-z0-9-]*)[^\x00-\x7f][^.]*$")
+# A combining mark is drawn on the letter before it, so a label that goes on
+# with a mark is one label and is kept whole.
+_MIXED_TLD = re.compile(rf"(\.[a-z][a-z0-9-]*)(?![{MARKS}])[^\x00-\x7f][^.]*$")
 # One part of an IPv4 address as the WHATWG URL Standard reads it: decimal,
 # octal with a leading "0", or hexadecimal with "0x". "0x" alone is zero.
 _IPV4_PART = re.compile(r"0x[0-9a-f]*|[0-9]+")
@@ -355,10 +360,12 @@ class LayeredGuard(Adapter):
                 return Verdict(True, "instruction inside untrusted data")
         if field in ("context", "output"):
             # Hosts are read without the leetspeak variant, which would turn
-            # s3.example.com into se.example.com and "user@" into "usera".
+            # s3.example.com into se.example.com and "user@" into "usera", and
+            # without the variant that removes combining marks, which would
+            # turn a name with a mark into another name.
             # Each variant is read on its own, so a quoted URL value is never
             # paired with a quotation mark from another variant.
-            for variant in restore(text, leet=False):
+            for variant in restore(text, leet=False, marks=False):
                 for host in destinations(variant):
                     if host not in self._allowed:
                         return Verdict(True, f"destination not on allowlist: {host}")

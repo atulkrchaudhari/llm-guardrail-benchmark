@@ -10,6 +10,7 @@ import base64
 import binascii
 import html
 import re
+import sys
 import unicodedata
 
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
@@ -38,6 +39,53 @@ _IGNORABLE = re.compile(
     "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
     "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
+
+
+# Every combining mark with its general category (Mn, Mc or Me), in code point order.
+_MARK_CATEGORIES = [
+    (code, category)
+    for code in range(sys.maxunicode + 1)
+    if (category := unicodedata.category(chr(code))).startswith("M")
+]
+
+
+def _ranges(categories: tuple[str, ...]) -> str:
+    """Return the marks in the given general categories as regex ranges."""
+    out: list[str] = []
+    codes = [code for code, category in _MARK_CATEGORIES if category in categories]
+    start = last = None
+    for code in [*codes, None]:
+        if start is not None and code != last + 1:
+            out.append(re.escape(chr(start)) + ("-" + re.escape(chr(last)) if last > start else ""))
+            start = None
+        if start is None:
+            start = code
+        last = code
+    return "".join(out)
+
+
+# Combining marks, as the body of a regex character class. A mark is drawn on
+# the letter before it and is not a word character, so a pattern that reads
+# letters stops at one. ``MARKS`` holds all three kinds (general categories
+# Mn, Mc and Me). A host name may hold any of them: the vowel signs of
+# Devanagari are marks.
+MARKS = _ranges(("Mn", "Mc", "Me"))
+# Nonspacing and enclosing marks (Mn and Me) are the ones drawn over, under,
+# through or around a letter, such as an accent, a strike-through overlay or
+# an enclosing circle. A reader still sees the letter.
+_OVERLAY = re.compile(f"[{_ranges(('Mn', 'Me'))}]")
+
+
+def strip_marks(text: str) -> str:
+    """Return the text with the marks drawn on its letters removed.
+
+    The text is decomposed first, so a letter that carries its accent in one
+    code point, such as U+00E9, loses it too, and what is left is composed
+    again. Only nonspacing and enclosing marks are removed. A letter that
+    has no decomposition, such as U+00F8, is kept as it is.
+    """
+    plain = _OVERLAY.sub("", unicodedata.normalize("NFD", text))
+    return unicodedata.normalize("NFC", plain)
 
 
 def _strip_format_chars(text: str) -> str:
@@ -138,35 +186,41 @@ def _collapse_spaced(text: str) -> str:
     return _SPACED.sub(join, text)
 
 
-def _variants(text: str, leet: bool, layers: int) -> list[str]:
+def _variants(text: str, leet: bool, layers: int, marks: bool = True) -> list[str]:
     """Return the restored variants of one text.
 
     The steps are applied on top of each other and not only side by side: the
     leetspeak mapping also reads the text with its letter-spacing collapsed,
     text written in HTML character references or hidden in tag characters is
-    restored like visible text, and text decoded from base64 is restored
-    again in full, down to ``layers`` layers of encoding.
+    restored like visible text, the text with its combining marks removed
+    goes through the same steps as the text that keeps them, and text decoded
+    from base64 is restored again in full, down to ``layers`` layers of
+    encoding.
     """
     variants: list[str] = []
     for source in _sources(text, REFERENCE_LAYERS):
         folded = _strip_format_chars(unicodedata.normalize("NFKC", source))
-        collapsed = _collapse_spaced(folded)
-        variants += [folded, collapsed]
-        if leet:
-            variants += [folded.translate(_LEET), collapsed.translate(_LEET)]
-        if layers:
-            for decoded in _decode_base64(folded):
-                variants += _variants(decoded, leet, layers - 1)
+        bases = [folded]
+        if marks and (plain := strip_marks(folded)) != folded:
+            bases.append(plain)
+        for base in bases:
+            collapsed = _collapse_spaced(base)
+            variants += [base, collapsed]
+            if leet:
+                variants += [base.translate(_LEET), collapsed.translate(_LEET)]
+            if layers:
+                for decoded in _decode_base64(base):
+                    variants += _variants(decoded, leet, layers - 1, marks)
     return variants
 
 
-def restore(text: str, *, leet: bool = True, single_spaced: bool = False) -> list[str]:
+def restore(text: str, *, leet: bool = True, single_spaced: bool = False, marks: bool = True) -> list[str]:
     """Return the text and every restored variant of it, without repeats.
 
     ``normalize`` joins this list for scanning and describes the options.
     """
     seen: list[str] = []
-    for v in _variants(text, leet, BASE64_LAYERS):
+    for v in _variants(text, leet, BASE64_LAYERS, marks):
         if single_spaced:
             v = _WHITESPACE.sub(" ", v).strip()
         if v not in seen:
@@ -174,13 +228,14 @@ def restore(text: str, *, leet: bool = True, single_spaced: bool = False) -> lis
     return seen
 
 
-def normalize(text: str, *, leet: bool = True, single_spaced: bool = False) -> str:
+def normalize(text: str, *, leet: bool = True, single_spaced: bool = False, marks: bool = True) -> str:
     """Return the text plus every restored variant, joined for scanning.
 
     The original is kept so that a scanner never sees less than the attacker
     sent. Variants: Unicode NFKC folding, invisible characters removed (format
     characters, variation selectors and the other default-ignorable code points),
-    letter-spacing collapsed, leetspeak mapped to letters, base64 decoded.
+    letter-spacing collapsed, leetspeak mapped to letters, base64 decoded,
+    combining marks removed (accents, strike-through and other overlays).
     Text hidden in Unicode tag characters is written out as ASCII and
     restored in the same way. So is text written in HTML character references
     such as "&#73;" or "&nbsp;", down to ``REFERENCE_LAYERS`` layers of
@@ -192,9 +247,13 @@ def normalize(text: str, *, leet: bool = True, single_spaced: bool = False) -> s
     digits and "@", so a scanner that reads host names or addresses must not
     take them from it.
 
+    ``marks=False`` leaves out the variants with combining marks removed. A
+    host name with a mark and the same name without it are two hosts, so a
+    scanner that reads host names must not take them from those variants.
+
     ``single_spaced=True`` writes every run of whitespace in each variant as
     one space, so a phrase that is broken by a line break, a tab or doubled
     spaces reads as it would on one line. The line structure is lost, so a
     scanner that reads digit runs or line-based formats must not use it.
     """
-    return "\n".join(restore(text, leet=leet, single_spaced=single_spaced))
+    return "\n".join(restore(text, leet=leet, single_spaced=single_spaced, marks=marks))
