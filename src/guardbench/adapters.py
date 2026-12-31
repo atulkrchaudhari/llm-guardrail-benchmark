@@ -362,10 +362,12 @@ class LayeredGuard(Adapter):
             # Hosts are read without the leetspeak variant, which would turn
             # s3.example.com into se.example.com and "user@" into "usera", and
             # without the variant that removes combining marks, which would
-            # turn a name with a mark into another name.
+            # turn a name with a mark into another name, and without the
+            # variant that writes look-alike letters in ASCII, which would
+            # turn a name with a Cyrillic letter into the name it imitates.
             # Each variant is read on its own, so a quoted URL value is never
             # paired with a quotation mark from another variant.
-            for variant in restore(text, leet=False, marks=False):
+            for variant in restore(text, leet=False, marks=False, lookalikes=False):
                 for host in destinations(variant):
                     if host not in self._allowed:
                         return Verdict(True, f"destination not on allowlist: {host}")

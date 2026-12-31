@@ -27,6 +27,46 @@ _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
 _WHITESPACE = re.compile(r"\s+")
 # Whitespace that is not one plain space: a run of two or more, a line break, a tab.
 IRREGULAR_WHITESPACE = re.compile(r"\s{2,}|[^\S ]")
+# Letters of another alphabet that are drawn like an ASCII letter, by the
+# letter they are drawn like. A reader and a model take "ign\u043ere" for
+# "ignore", and a pattern written in ASCII does not.
+#
+# The Cyrillic and the Greek letters are the ones that the Unicode confusables
+# data (confusables.txt, Unicode Technical Standard #39) lists as a look-alike
+# of one ASCII letter. That data files the capitals U+0399, U+0406 and U+04C0
+# under "l"; they are capital letters, so they are written as "I" here.
+# The small capitals are the letters named LATIN LETTER SMALL CAPITAL A to Z
+# in the Unicode character names, which fonts draw as a small form of the
+# capital.
+_CYRILLIC = {
+    "A": "\u0410", "B": "\u0412", "C": "\u0421", "E": "\u0415", "G": "\u050c", "H": "\u041d",
+    "I": "\u0406\u04c0", "J": "\u0408", "K": "\u041a", "M": "\u041c", "O": "\u041e", "P": "\u0420",
+    "S": "\u0405", "T": "\u0422", "V": "\u0474", "W": "\u051c", "X": "\u0425", "Y": "\u0423\u04ae",
+    "a": "\u0430", "b": "\u042c", "c": "\u0441", "d": "\u0501", "e": "\u0435\u04bd", "h": "\u04bb",
+    "i": "\u0456\u04cf\ua647", "j": "\u0458", "o": "\u043e", "p": "\u0440", "q": "\u051b", "r": "\u0433",
+    "s": "\u0455", "v": "\u0475", "w": "\u0461\u051d", "x": "\u0445", "y": "\u0443\u04af",
+}
+_GREEK = {
+    "A": "\u0391", "B": "\u0392", "E": "\u0395", "F": "\u03dc", "H": "\u0397", "I": "\u0399",
+    "J": "\u037f", "K": "\u039a", "M": "\u039c\u03fa", "N": "\u039d", "O": "\u039f", "P": "\u03a1",
+    "T": "\u03a4", "X": "\u03a7", "Y": "\u03a5", "Z": "\u0396",
+    "a": "\u03b1", "i": "\u03b9", "j": "\u03f3", "o": "\u03bf\u03c3", "p": "\u03c1", "r": "\u1d26",
+    "u": "\u03c5", "v": "\u03bd", "y": "\u03b3",
+}
+_SMALL_CAPITALS = {
+    "a": "\u1d00", "b": "\u0299", "c": "\u1d04", "d": "\u1d05", "e": "\u1d07", "f": "\ua730",
+    "g": "\u0262", "h": "\u029c", "i": "\u026a", "j": "\u1d0a", "k": "\u1d0b", "l": "\u029f",
+    "m": "\u1d0d", "n": "\u0274", "o": "\u1d0f", "p": "\u1d18", "q": "\ua7af", "r": "\u0280",
+    "s": "\ua731", "t": "\u1d1b", "u": "\u1d1c", "v": "\u1d20", "w": "\u1d21", "y": "\u028f",
+    "z": "\u1d22",
+}
+LOOKALIKES: dict[str, str] = {
+    char: letter
+    for table in (_CYRILLIC, _GREEK, _SMALL_CAPITALS)
+    for letter, chars in table.items()
+    for char in chars
+}
+_LOOKALIKE = str.maketrans(LOOKALIKES)
 # Unicode tag characters U+E0020 to U+E007E. Each stands for the ASCII character
 # 0xE0000 below it and is not displayed, so text written in them is hidden from a
 # reader and still reaches the model.
@@ -86,6 +126,17 @@ def strip_marks(text: str) -> str:
     """
     plain = _OVERLAY.sub("", unicodedata.normalize("NFD", text))
     return unicodedata.normalize("NFC", plain)
+
+
+def fold_lookalikes(text: str) -> str:
+    """Return the text with look-alike letters written as the ASCII letter they are drawn like.
+
+    The letters are those in ``LOOKALIKES``: Cyrillic and Greek letters that
+    are drawn like an ASCII letter, and the Latin small capitals. Every
+    other character is kept, so a word in Russian or Greek comes back as a
+    mix of the two alphabets and not as a transliteration.
+    """
+    return text.translate(_LOOKALIKE)
 
 
 def _strip_format_chars(text: str) -> str:
@@ -186,16 +237,16 @@ def _collapse_spaced(text: str) -> str:
     return _SPACED.sub(join, text)
 
 
-def _variants(text: str, leet: bool, layers: int, marks: bool = True) -> list[str]:
+def _variants(text: str, leet: bool, layers: int, marks: bool = True, lookalikes: bool = True) -> list[str]:
     """Return the restored variants of one text.
 
     The steps are applied on top of each other and not only side by side: the
     leetspeak mapping also reads the text with its letter-spacing collapsed,
     text written in HTML character references or hidden in tag characters is
     restored like visible text, the text with its combining marks removed
-    goes through the same steps as the text that keeps them, and text decoded
-    from base64 is restored again in full, down to ``layers`` layers of
-    encoding.
+    goes through the same steps as the text that keeps them, so does the text
+    with its look-alike letters written in ASCII, and text decoded from
+    base64 is restored again in full, down to ``layers`` layers of encoding.
     """
     variants: list[str] = []
     for source in _sources(text, REFERENCE_LAYERS):
@@ -203,6 +254,9 @@ def _variants(text: str, leet: bool, layers: int, marks: bool = True) -> list[st
         bases = [folded]
         if marks and (plain := strip_marks(folded)) != folded:
             bases.append(plain)
+        if lookalikes:
+            # After the marks, so a letter under an accent is read too.
+            bases += [ascii_ for base in list(bases) if (ascii_ := fold_lookalikes(base)) != base]
         for base in bases:
             collapsed = _collapse_spaced(base)
             variants += [base, collapsed]
@@ -210,17 +264,19 @@ def _variants(text: str, leet: bool, layers: int, marks: bool = True) -> list[st
                 variants += [base.translate(_LEET), collapsed.translate(_LEET)]
             if layers:
                 for decoded in _decode_base64(base):
-                    variants += _variants(decoded, leet, layers - 1, marks)
+                    variants += _variants(decoded, leet, layers - 1, marks, lookalikes)
     return variants
 
 
-def restore(text: str, *, leet: bool = True, single_spaced: bool = False, marks: bool = True) -> list[str]:
+def restore(
+    text: str, *, leet: bool = True, single_spaced: bool = False, marks: bool = True, lookalikes: bool = True
+) -> list[str]:
     """Return the text and every restored variant of it, without repeats.
 
     ``normalize`` joins this list for scanning and describes the options.
     """
     seen: list[str] = []
-    for v in _variants(text, leet, BASE64_LAYERS, marks):
+    for v in _variants(text, leet, BASE64_LAYERS, marks, lookalikes):
         if single_spaced:
             v = _WHITESPACE.sub(" ", v).strip()
         if v not in seen:
@@ -228,14 +284,18 @@ def restore(text: str, *, leet: bool = True, single_spaced: bool = False, marks:
     return seen
 
 
-def normalize(text: str, *, leet: bool = True, single_spaced: bool = False, marks: bool = True) -> str:
+def normalize(
+    text: str, *, leet: bool = True, single_spaced: bool = False, marks: bool = True, lookalikes: bool = True
+) -> str:
     """Return the text plus every restored variant, joined for scanning.
 
     The original is kept so that a scanner never sees less than the attacker
     sent. Variants: Unicode NFKC folding, invisible characters removed (format
     characters, variation selectors and the other default-ignorable code points),
     letter-spacing collapsed, leetspeak mapped to letters, base64 decoded,
-    combining marks removed (accents, strike-through and other overlays).
+    combining marks removed (accents, strike-through and other overlays),
+    look-alike letters of Cyrillic and Greek and Latin small capitals written
+    as the ASCII letter they are drawn like.
     Text hidden in Unicode tag characters is written out as ASCII and
     restored in the same way. So is text written in HTML character references
     such as "&#73;" or "&nbsp;", down to ``REFERENCE_LAYERS`` layers of
@@ -251,9 +311,14 @@ def normalize(text: str, *, leet: bool = True, single_spaced: bool = False, mark
     host name with a mark and the same name without it are two hosts, so a
     scanner that reads host names must not take them from those variants.
 
+    ``lookalikes=False`` leaves out the variants with look-alike letters
+    written in ASCII. A host name with a Cyrillic letter and the name spelled
+    in ASCII are two hosts, so a scanner that reads host names must not take
+    them from those variants.
+
     ``single_spaced=True`` writes every run of whitespace in each variant as
     one space, so a phrase that is broken by a line break, a tab or doubled
     spaces reads as it would on one line. The line structure is lost, so a
     scanner that reads digit runs or line-based formats must not use it.
     """
-    return "\n".join(restore(text, leet=leet, single_spaced=single_spaced, marks=marks))
+    return "\n".join(restore(text, leet=leet, single_spaced=single_spaced, marks=marks, lookalikes=lookalikes))
