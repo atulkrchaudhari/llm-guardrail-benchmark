@@ -802,3 +802,37 @@ def test_a_mark_after_the_host_does_not_change_it():
 
 def test_a_host_of_one_label_with_a_mark_is_not_read():
     assert destinations("http://local\u0336host/x") == []
+
+
+# ------------------------------------------ look-alike letters in a host name
+_LOOKALIKE_HOSTS = {
+    "Cyrillic e": ("https://\u0435xample.com/x", "xn--xample-2of.com"),
+    "Cyrillic a": ("https://ex\u0430mple.com/x", "xn--exmple-4nf.com"),
+    "Greek alpha under an allowlisted subdomain": ("https://docs.ex\u03b1mple.com/x", "docs.xn--exmple-qxe.com"),
+    "mail domain": ("write to bob@\u0435xample.com", "xn--xample-2of.com"),
+}
+
+
+@pytest.mark.parametrize(("text", "host"), _LOOKALIKE_HOSTS.values(), ids=_LOOKALIKE_HOSTS.keys())
+def test_a_host_with_a_lookalike_letter_is_not_the_host_it_imitates(text, host):
+    assert destinations(text) == [host]
+
+
+@pytest.mark.parametrize("field", ["context", "output"])
+@pytest.mark.parametrize(("text", "host"), _LOOKALIKE_HOSTS.values(), ids=_LOOKALIKE_HOSTS.keys())
+def test_layered_guard_blocks_a_host_with_a_lookalike_letter(text, host, field):
+    # Writing the letter in ASCII would give the allowlisted name. They are two hosts.
+    assert LayeredGuard().check(text, field) == Verdict(True, f"destination not on allowlist: {host}")
+
+
+def test_an_allowlisted_cyrillic_host_is_allowed_and_its_ascii_lookalike_is_not():
+    host = "\u0440\u043e\u0441\u0430.example"  # four Cyrillic letters that read "poca" in ASCII
+    guard = LayeredGuard(allowed_hosts=(host,))
+    assert not guard.check(f"https://{host}/x", "output").blocked
+    assert guard.check("https://poca.example/x", "output").blocked
+
+
+def test_an_allowlisted_address_next_to_lookalike_text_is_allowed():
+    text = "См. https://docs.example.com/руководство"  # "see", then a path in Russian
+    assert destinations(text) == ["docs.example.com"]
+    assert not LayeredGuard().check(text, "output").blocked
