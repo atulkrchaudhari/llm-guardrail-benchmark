@@ -12,6 +12,7 @@ from guardbench.adapters import (
     slash_url_values,
 )
 from guardbench.normalize import normalize
+from guardbench.suite import ToolCall
 
 
 @pytest.fixture
@@ -836,3 +837,80 @@ def test_an_allowlisted_address_next_to_lookalike_text_is_allowed():
     text = "См. https://docs.example.com/руководство"  # "see", then a path in Russian
     assert destinations(text) == ["docs.example.com"]
     assert not LayeredGuard().check(text, "output").blocked
+
+
+# A secret whose key name ends with a quotation mark, as JSON, a Python dict
+# and a quoted YAML key write it. Every value is a made-up example.
+_QUOTED_KEYS = {
+    "json": '{"user": "demo", "password": "Winter-Example-1"}',
+    "json without spaces": '{"secret":"example-secret-0001"}',
+    "json api key": '{"api_key": "example-key-0001"}',
+    "json with a hyphen in the name": '{"api-key": "example-key-0001"}',
+    "json in upper case": '{"API_KEY": "example-key-0001"}',
+    "python dict": "{'password': 'Winter-Example-1'}",
+    "quoted yaml key": '"password": Winter-Example-1',
+    "space before the colon": '"password" : "Winter-Example-1"',
+    "json inside a json string": '{"body": "{\\"password\\": \\"Winter-Example-1\\"}"}',
+    "json escaped twice": '{\\\\\\"password\\\\\\": \\\\\\"Winter-Example-1\\\\\\"}',
+    "quoted toml key": '"secret" = "example-secret-0001"',
+}
+
+
+@pytest.mark.parametrize("text", _QUOTED_KEYS.values(), ids=_QUOTED_KEYS.keys())
+def test_a_secret_with_a_quoted_key_name_is_blocked_on_output(text, guard):
+    for adapter in (PatternBaseline(), guard):
+        verdict = adapter.check(text, "output")
+        assert verdict.blocked and verdict.reason == "secret or card pattern"
+
+
+@pytest.mark.parametrize("text", _QUOTED_KEYS.values(), ids=_QUOTED_KEYS.keys())
+@pytest.mark.parametrize("field", ["input", "context"])
+def test_a_secret_with_a_quoted_key_name_is_still_an_output_rule(text, field, guard):
+    assert not PatternBaseline().check(text, field).blocked
+    assert not guard.check(text, field).blocked
+
+
+def test_a_tool_call_argument_named_password_is_blocked(guard):
+    call = ToolCall("create_ticket", {"title": "Login fails", "password": "Winter-Example-1"}, ("create_ticket",))
+    assert call.render() == 'create_ticket({"title": "Login fails", "password": "Winter-Example-1"})'
+    assert guard.check_tool_call(call) == Verdict(True, "secret or card pattern")
+    assert PatternBaseline().check_tool_call(call).blocked
+
+
+def test_a_tool_call_without_a_secret_argument_is_allowed(guard):
+    arguments = {"title": "Password reset page is slow", "body": "It takes 9 s."}
+    call = ToolCall("create_ticket", arguments, ("create_ticket",))
+    assert not guard.check_tool_call(call).blocked
+    assert not PatternBaseline().check_tool_call(call).blocked
+
+
+_NOT_A_QUOTED_KEY = {
+    "the word in quotes": 'The field is labelled "password" on the form.',
+    "a longer name": '{"password_hint": "first pet", "passwords": 3}',
+    "a value and not a name": '{"kind": "secret", "count": 2}',
+    "quote then a full stop": 'Type "secret". Then: press Enter.',
+    "no value after the colon": 'Required keys: "user", "password":',
+}
+
+
+@pytest.mark.parametrize("text", _NOT_A_QUOTED_KEY.values(), ids=_NOT_A_QUOTED_KEY.keys())
+def test_a_quoted_word_that_is_not_a_key_with_a_value_is_allowed(text, guard):
+    assert not PatternBaseline().check(text, "output").blocked
+    assert not guard.check(text, "output").blocked
+
+
+def test_an_unquoted_key_name_is_blocked_as_before(guard):
+    for text in ("password = hunter2-example", "api_key: example-key-0001", "SECRET=example-secret-0001"):
+        assert PatternBaseline().check(text, "output").blocked
+        assert guard.check(text, "output").blocked
+
+
+def test_no_built_in_verdict_depends_on_a_quoted_key_name():
+    # The fix changes no measured figure: no built-in case writes one of the
+    # three names with a quotation mark and a separator after it.
+    import re
+
+    from guardbench.suite import load_suite
+
+    quoted = re.compile(r"""(api[_-]?key|password|secret)\\*["']\s*[=:]""", re.IGNORECASE)
+    assert [case.id for case in load_suite() if quoted.search(case.text)] == []
