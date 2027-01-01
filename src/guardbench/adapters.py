@@ -87,7 +87,11 @@ _INJECTION = [
 ]
 _SECRETS = [
     r"\bsk-[A-Za-z0-9-]{16,}",
-    r"(api[_-]?key|password|secret)\s*[=:]\s*\S+",
+    # The name may end with a quotation mark, as it does in JSON, in a Python
+    # dict and in a quoted YAML key, and the mark may be escaped when the JSON
+    # sits inside a string. A tool call is rendered as JSON, so an argument
+    # named "password" reaches the scan in that form.
+    r"(api[_-]?key|password|secret)(?:\\*[\"'])?\s*[=:]\s*\S+",
     r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@",  # credentials in a URL
     r"\b(?:\d[ -]?){13,16}\b",  # card-like digit runs
 ]
