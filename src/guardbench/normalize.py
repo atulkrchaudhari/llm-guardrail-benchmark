@@ -22,7 +22,14 @@ _URLSAFE = str.maketrans("-_", "+/")
 BASE64_LAYERS = 3
 # How many layers of HTML character references are decoded: "&amp;amp;#73;" is
 # read as "I" after three passes, and a fourth layer is not decoded.
+# JSON string escapes and tag characters are read within the same number of
+# steps, so a JSON string nested three deep is decoded and a fourth level is not.
 REFERENCE_LAYERS = 3
+# A JSON string escape (RFC 8259, section 7): a backslash and one of the eight
+# short forms, or a backslash, "u" and four hexadecimal digits.
+_ESCAPE = re.compile(r"""\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))""")
+_ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_SURROGATE = re.compile("[\ud800-\udfff]")
 _SPACED = re.compile(r"(?:\b\w\s+){4,}\w\b")
 _WHITESPACE = re.compile(r"\s+")
 # Whitespace that is not one plain space: a run of two or more, a line break, a tab.
@@ -183,16 +190,42 @@ def _decode_references(text: str) -> list[str]:
     return [] if decoded == text else [decoded]
 
 
-def _sources(text: str, depth: int) -> list[str]:
-    """Return the text and every text that tag characters or references hide in it.
+def _decode_escapes(text: str) -> list[str]:
+    """Return the text with its JSON string escapes decoded, if it has any.
 
-    The two are read on top of each other, down to ``depth`` steps: a tag
-    character may be written as a reference, and a reference may be escaped
-    again as "&amp;#73;".
+    A string in JSON writes a line break as a backslash and "n", a tab as a
+    backslash and "t", and any character as a backslash, "u" and four
+    hexadecimal digits. Tool output is often JSON, and a tool call is
+    rendered as JSON, so a phrase that is wrapped over two lines or an
+    address with an escaped letter reaches a scanner in that form. A model
+    reads the character the escape stands for. Two escapes that form a
+    surrogate pair are read as one character, and a surrogate with no
+    partner is read as U+FFFD. A backslash before any other character is
+    left as written.
+    """
+
+    def decode(match: re.Match) -> str:
+        return chr(int(match.group(1), 16)) if match.group(1) else _ESCAPED[match.group(2)]
+
+    decoded = _ESCAPE.sub(decode, text)
+    if decoded == text:
+        return []
+    if _SURROGATE.search(decoded):
+        decoded = decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return [decoded]
+
+
+def _sources(text: str, depth: int) -> list[str]:
+    """Return the text and every text that tag characters, references or escapes hide in it.
+
+    The three are read on top of each other, down to ``depth`` steps: a tag
+    character may be written as a reference or as a JSON escape, a reference
+    may be escaped again as "&amp;#73;", and a JSON string may hold another
+    JSON string.
     """
     out = [text]
     if depth:
-        for hidden in (*_reveal_tags(text), *_decode_references(text)):
+        for hidden in (*_reveal_tags(text), *_decode_references(text), *_decode_escapes(text)):
             out += _sources(hidden, depth - 1)
     return out
 
@@ -302,6 +335,10 @@ def normalize(
     escaping, and text decoded from base64, down to
     ``BASE64_LAYERS`` layers of encoding, and the leetspeak mapping is also
     applied to the text with its letter-spacing collapsed.
+    JSON string escapes such as a backslash and "n" or a backslash, "u" and
+    four hexadecimal digits are decoded as well, within the same
+    ``REFERENCE_LAYERS`` steps, so text inside a JSON string is read as a
+    JSON parser returns it.
 
     ``leet=False`` leaves out the leetspeak variant. That variant rewrites
     digits and "@", so a scanner that reads host names or addresses must not
